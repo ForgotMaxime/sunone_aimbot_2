@@ -123,7 +123,7 @@ void testPerClassSurvival()
     require(!keptDupe, "The same-class duplicate was not suppressed");
 }
 
-void testGoldenAgainstOpenCv()
+void testGoldenAgainstNaiveReference()
 {
     std::mt19937 rng(0xC0FFEEu);
     std::uniform_int_distribution<int> xy(0, 280);
@@ -205,7 +205,7 @@ int main()
     try
     {
         testPerClassSurvival();
-        testGoldenAgainstOpenCv();
+        testGoldenAgainstNaiveReference();
         testXyxyDecoderGolden();
         testFeatureMajorDecoderGolden();
         std::cout << "postprocess golden tests passed\n";

@@ -705,9 +705,17 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
             detections=postProcess(reinterpret_cast<const float*>(host->second),name,&lastNmsTime);
     }
     float preprocessMs=0,inferenceMs=0,copyMs=0;
-    cudaEventElapsedTime(&preprocessMs,preprocessStartEvent,inferenceStartEvent);
-    cudaEventElapsedTime(&inferenceMs,inferenceStartEvent,inferenceCompleteEvent);
-    cudaEventElapsedTime(&copyMs,inferenceCompleteEvent,copyCompleteEvent);
+    const cudaError_t preprocessTiming=cudaEventElapsedTime(&preprocessMs,preprocessStartEvent,inferenceStartEvent);
+    const cudaError_t inferenceTiming=cudaEventElapsedTime(&inferenceMs,inferenceStartEvent,inferenceCompleteEvent);
+    const cudaError_t copyTiming=cudaEventElapsedTime(&copyMs,inferenceCompleteEvent,copyCompleteEvent);
+    // Telemetry only: an invalidated event yields 0 ms, so surface the first
+    // failure once per process instead of silently reporting zero durations.
+    static std::atomic<bool> timingFailureLogged{false};
+    if((preprocessTiming!=cudaSuccess||inferenceTiming!=cudaSuccess||copyTiming!=cudaSuccess)
+        &&!timingFailureLogged.exchange(true,std::memory_order_relaxed))
+        std::cerr << "[Detector] timing query failed: preprocess=" << cudaGetErrorString(preprocessTiming)
+            << " inference=" << cudaGetErrorString(inferenceTiming)
+            << " copy=" << cudaGetErrorString(copyTiming) << std::endl;
     lastPreprocessTime=std::chrono::duration<double,std::milli>(preprocessMs);
     lastInferenceTime=std::chrono::duration<double,std::milli>(inferenceMs);
     lastCopyTime=std::chrono::duration<double,std::milli>(copyMs);
@@ -847,9 +855,8 @@ void TrtDetector::preProcess(const cv::Mat& frame)
     img_scale = scale; imageScaleY = static_cast<double>(scale);
 
     cpuResizedBuffer.setTo(cv::Scalar(114, 114, 114));
-    // Only an exact size match may bypass the letterbox: a plain copyTo into the
-    // shared destination would call create(src.size()) and shrink it (320 on a
-    // 640 engine), while newW/newH can equal w/h even when the source is smaller.
+    // The destination ROI below already has the source size and type, so
+    // copyTo's create() is a no-op; the ROI alone would not prevent a reallocation.
     if (bgrFrame.cols != w || bgrFrame.rows != h)
     {
         cv::resize(bgrFrame, cpuLetterboxTmp, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR);
@@ -943,8 +950,8 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
     }
     else
     {
-        // Copy into an explicit, size-matched ROI: copyTo into a submatrix never
-        // reallocates the destination, so gpuResizedBuffer keeps its (h,w) pitch.
+        // The destination ROI already has the source size and type, so
+        // copyTo's create() is a no-op; the ROI alone would not prevent a reallocation.
         cv::cuda::GpuMat dstRoi = gpuResizedBuffer(cv::Rect(0, 0, newW, newH));
         bgrFrame.copyTo(dstRoi, cvStream);
     }
