@@ -22,6 +22,7 @@
 #include <queue>
 #include <mutex>
 #include <stdexcept>
+#include <sstream>
 
 #include "trt_detector.h"
 #include "nvinf.h"
@@ -39,6 +40,9 @@ int model_quant;
 std::vector<float> outputData;
 
 static bool error_logged = false;
+// One-shot preprocess geometry snapshot, printed once per process (first GPU
+// preprocess call) so the log always carries the real buffer layout.
+static std::atomic<bool> preprocessGeometryLogged{false};
 
 namespace {
 bool tryGetDimInt(int64_t value, int* out)
@@ -96,7 +100,14 @@ TrtDetector::TrtDetector()
     // capture thread's interop work is then unaffected.
     const cudaError_t streamError = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
     if (streamError != cudaSuccess)
-        throw std::runtime_error(std::string("CUDA inference stream creation failed: ") + cudaGetErrorString(streamError));
+    {
+        // The global detector (sunone_aimbot_2.cpp:58) is constructed during
+        // static initialization, where an exception means std::terminate before
+        // FatalExit. Log it, keep the stream null, and fail from initialize().
+        std::cerr << "[Detector] CUDA inference stream creation failed: "
+            << cudaGetErrorString(streamError) << std::endl;
+        stream = nullptr;
+    }
 }
 
 TrtDetector::~TrtDetector()
@@ -367,6 +378,11 @@ void TrtDetector::getBindings()
 
 void TrtDetector::initialize(const std::string& modelFile,const NodeGraph::Node& settings,int width,int height)
 {
+    // Deferred constructor failure: the constructor runs during static init and
+    // must not throw, so the stream error surfaces here, where it is catchable.
+    if (!stream)
+        throw std::runtime_error("CUDA inference stream is unavailable; detector cannot run.");
+
     destroyCudaGraph();
     context.reset();engine.reset();runtime.reset();inputNames.clear();outputNames.clear();
     inferenceSettings=settings;inferenceWidth=width;inferenceHeight=height>0?height:width;
@@ -805,7 +821,10 @@ void TrtDetector::preProcess(const cv::Mat& frame)
     img_scale = scale; imageScaleY = static_cast<double>(scale);
 
     cpuResizedBuffer.setTo(cv::Scalar(114, 114, 114));
-    if (newW != w || newH != h)
+    // Only an exact size match may bypass the letterbox: a plain copyTo into the
+    // shared destination would call create(src.size()) and shrink it (320 on a
+    // 640 engine), while newW/newH can equal w/h even when the source is smaller.
+    if (bgrFrame.cols != w || bgrFrame.rows != h)
     {
         cv::resize(bgrFrame, cpuLetterboxTmp, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR);
         cv::Rect roi(static_cast<int>(std::lround(padX)), static_cast<int>(std::lround(padY)), newW, newH);
@@ -816,7 +835,8 @@ void TrtDetector::preProcess(const cv::Mat& frame)
     }
     else
     {
-        bgrFrame.copyTo(cpuResizedBuffer);
+        cv::Mat dstRoi = cpuResizedBuffer(cv::Rect(0, 0, newW, newH));
+        bgrFrame.copyTo(dstRoi);
     }
     cpuResizedBuffer.convertTo(cpuFloatBuffer, CV_32FC3, 1.0f / 255.0f);
 
@@ -884,7 +904,10 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
     img_scale = scale; imageScaleY = static_cast<double>(scale);
 
     gpuResizedBuffer.setTo(cv::Scalar(114, 114, 114), cvStream);
-    if (newW != w || newH != h)
+    // Only an exact size match may bypass the letterbox: a plain copyTo into the
+    // shared destination would call _dst.create(src.size()) and shrink it (e.g.
+    // 320 on a 640 engine, scale=2, where newW/newH already equal w/h).
+    if (bgrFrame.cols != w || bgrFrame.rows != h)
     {
         cv::cuda::resize(bgrFrame, gpuLetterboxTmp, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR, cvStream);
         cv::Rect roi(static_cast<int>(std::lround(padX)), static_cast<int>(std::lround(padY)), newW, newH);
@@ -894,16 +917,66 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
     }
     else
     {
-        bgrFrame.copyTo(gpuResizedBuffer, cvStream);
+        // Copy into an explicit, size-matched ROI: copyTo into a submatrix never
+        // reallocates the destination, so gpuResizedBuffer keeps its (h,w) pitch.
+        cv::cuda::GpuMat dstRoi = gpuResizedBuffer(cv::Rect(0, 0, newW, newH));
+        bgrFrame.copyTo(dstRoi, cvStream);
     }
     gpuResizedBuffer.convertTo(gpuFloatBuffer, CV_32FC3, 1.0 / 255.0, 0.0, cvStream);
 
+    // One-shot diagnostic snapshot (first GPU preprocess in this process): the
+    // measured layout of every buffer involved in the kernel geometry.
+    if (config.verbose
+        && !preprocessGeometryLogged.exchange(true, std::memory_order_relaxed))
+    {
+        std::cerr << "[Detector] preprocess geometry: engine w=" << w << " h=" << h
+            << " frame cols=" << frame.cols << " rows=" << frame.rows
+            << " newW=" << newW << " newH=" << newH
+            << " gpuFloatBuffer rows=" << gpuFloatBuffer.rows
+            << " cols=" << gpuFloatBuffer.cols
+            << " step=" << gpuFloatBuffer.step
+            << " continuous=" << (gpuFloatBuffer.isContinuous() ? 1 : 0)
+            << " gpuResizedBuffer rows=" << gpuResizedBuffer.rows
+            << " cols=" << gpuResizedBuffer.cols
+            << " step=" << gpuResizedBuffer.step
+            << " gpuLetterboxTmp rows=" << gpuLetterboxTmp.rows
+            << " cols=" << gpuLetterboxTmp.cols
+            << " step=" << gpuLetterboxTmp.step
+            << std::endl;
+    }
+
+    // Refuse to launch unless the source plane really is the (h,w) float3 buffer
+    // the kernel indexes: cols/rows bound x/y, step must cover width*3 floats.
+    // A mismatch becomes an explicit exception instead of an illegal access.
+    const size_t requiredStep = static_cast<size_t>(w) * 3u * sizeof(float);
+    if (gpuFloatBuffer.cols != w || gpuFloatBuffer.rows != h
+        || gpuFloatBuffer.step < requiredStep || !gpuFloatBuffer.isContinuous())
+    {
+        std::ostringstream message;
+        message << "[Detector] preprocess geometry mismatch: engine w=" << w << " h=" << h
+            << " frame cols=" << frame.cols << " rows=" << frame.rows
+            << " newW=" << newW << " newH=" << newH
+            << " gpuFloatBuffer rows=" << gpuFloatBuffer.rows
+            << " cols=" << gpuFloatBuffer.cols
+            << " step=" << gpuFloatBuffer.step
+            << " (required>=" << requiredStep << ")"
+            << " continuous=" << std::boolalpha << gpuFloatBuffer.isContinuous()
+            << " gpuResizedBuffer rows=" << gpuResizedBuffer.rows
+            << " cols=" << gpuResizedBuffer.cols
+            << " step=" << gpuResizedBuffer.step
+            << " gpuLetterboxTmp rows=" << gpuLetterboxTmp.rows
+            << " cols=" << gpuLetterboxTmp.cols
+            << " step=" << gpuLetterboxTmp.step;
+        throw std::runtime_error(message.str());
+    }
+
+    // Verified: cols/rows are the only geometry the kernel is allowed to see.
     launch_hwc_to_chw_norm(
         gpuFloatBuffer.ptr<float>(),
         gpuFloatBuffer.step,
         reinterpret_cast<float*>(inputBuffer),
-        w,
-        h,
+        gpuFloatBuffer.cols,
+        gpuFloatBuffer.rows,
         stream);
 
     if (config.verbose)
@@ -920,6 +993,19 @@ void TrtDetector::copyCpuTensorToDevice(const cv::Mat& bgrFloatFrame, int width,
 {
     if (bgrFloatFrame.empty() || bgrFloatFrame.channels() != 3 || !inputBuffer)
         return;
+
+    // The split below wraps this host buffer with the engine (width,height) and
+    // writes c*width*height floats through cudaMemcpyAsync; a frame whose shape
+    // disagrees (the old copyTo/convertTo shrink) would read past its rows.
+    if (bgrFloatFrame.cols != width || bgrFloatFrame.rows != height || !bgrFloatFrame.isContinuous())
+    {
+        std::ostringstream message;
+        message << "[Detector] CPU preprocess geometry mismatch: engine w=" << width
+            << " h=" << height << " floatBuffer cols=" << bgrFloatFrame.cols
+            << " rows=" << bgrFloatFrame.rows
+            << " continuous=" << std::boolalpha << bgrFloatFrame.isContinuous();
+        throw std::runtime_error(message.str());
+    }
 
     const size_t channelSize = static_cast<size_t>(width) * static_cast<size_t>(height);
     const size_t tensorSize = channelSize * 3;

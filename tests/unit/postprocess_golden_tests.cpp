@@ -147,7 +147,7 @@ void testGoldenAgainstOpenCv()
         std::vector<Detection> actual = fixture;
         NMS(actual, threshold, nullptr);
         const std::vector<Detection> expected = referencePerClassNms(fixture, threshold);
-        require(sameDetections(actual, expected), "NMS diverged from cv::dnn::NMSBoxes golden");
+        require(sameDetections(actual, expected), "NMS diverged from naive reference NMS golden");
     }
 }
 
