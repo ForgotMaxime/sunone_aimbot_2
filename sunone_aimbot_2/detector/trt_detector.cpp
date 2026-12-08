@@ -249,7 +249,10 @@ void TrtDetector::captureCudaGraph()
     }
 
     context->enqueueV3(stream);
-    cudaEventRecord(inferenceCompleteEvent, stream);
+    // No cudaEventRecord inside the capture window: an event recorded during a
+    // capture becomes a graph node, is no longer "recorded" on the stream for the
+    // API, and cudaEventElapsedTime() on it returns invalid argument. The timing
+    // events are recorded around the graph launch in inferGraphFrame() instead.
 
     for (const auto& name : outputNames)
         if (pinnedOutputBuffers.count(name))
@@ -680,6 +683,13 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
     {
         launchCudaGraph();
         traceCudaError("detect:launchCudaGraph");
+        // Timing events stay OUTSIDE the graph (see captureCudaGraph): on the
+        // stream timeline inferenceStart (recorded just above) marks the graph
+        // launch, so inferenceMs covers inference + the D2H copies baked into the
+        // graph, and copyMs is ~0 by construction. The non-graph path below keeps
+        // its original split (enqueue, then copies, then copyComplete).
+        checked(cudaEventRecord(inferenceCompleteEvent,stream),"Inference completion");
+        traceCudaError("detect:eventRecord inferenceComplete");
         checked(cudaEventRecord(copyCompleteEvent,stream),"Copy timing");
         traceCudaError("detect:eventRecord copyComplete");
     }
@@ -718,12 +728,20 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
             detections=postProcess(reinterpret_cast<const float*>(host->second),name,&lastNmsTime);
     }
     float preprocessMs=0,inferenceMs=0,copyMs=0;
-    cudaEventElapsedTime(&preprocessMs,preprocessStartEvent,inferenceStartEvent);
+    const cudaError_t preprocessTiming = cudaEventElapsedTime(&preprocessMs,preprocessStartEvent,inferenceStartEvent);
     traceCudaError("detect:elapsed preprocess");
-    cudaEventElapsedTime(&inferenceMs,inferenceStartEvent,inferenceCompleteEvent);
+    const cudaError_t inferenceTiming = cudaEventElapsedTime(&inferenceMs,inferenceStartEvent,inferenceCompleteEvent);
     traceCudaError("detect:elapsed inference");
-    cudaEventElapsedTime(&copyMs,inferenceCompleteEvent,copyCompleteEvent);
+    const cudaError_t copyTiming = cudaEventElapsedTime(&copyMs,inferenceCompleteEvent,copyCompleteEvent);
     traceCudaError("detect:elapsed copy");
+    // Telemetry only: surface a persistent timing-query failure once, never throw.
+    static std::atomic<bool> timingFailureLogged{false};
+    if (config.verbose
+        && (preprocessTiming != cudaSuccess || inferenceTiming != cudaSuccess || copyTiming != cudaSuccess)
+        && !timingFailureLogged.exchange(true, std::memory_order_relaxed))
+        std::cerr << "[Detector] timing query failed: preprocess=" << cudaGetErrorString(preprocessTiming)
+            << " inference=" << cudaGetErrorString(inferenceTiming)
+            << " copy=" << cudaGetErrorString(copyTiming) << std::endl;
     lastPreprocessTime=std::chrono::duration<double,std::milli>(preprocessMs);
     lastInferenceTime=std::chrono::duration<double,std::milli>(inferenceMs);
     lastCopyTime=std::chrono::duration<double,std::milli>(copyMs);
