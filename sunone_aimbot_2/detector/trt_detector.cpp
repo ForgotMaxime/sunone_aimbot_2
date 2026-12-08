@@ -44,6 +44,18 @@ static bool error_logged = false;
 // preprocess call) so the log always carries the real buffer layout.
 static std::atomic<bool> preprocessGeometryLogged{false};
 
+// One-shot CUDA error tracer: consume the per-thread error at each checkpoint so
+// the first failing step is named, then keep consuming without logging.
+static void traceCudaError(const char* where)
+{
+    static std::atomic<bool> reported{false};
+    if (!config.verbose) return;
+    const cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess && !reported.exchange(true, std::memory_order_relaxed))
+        std::cerr << "[CUDA-TRACE] first failing step: " << where
+                  << " -> " << cudaGetErrorString(err) << std::endl;
+}
+
 namespace {
 bool tryGetDimInt(int64_t value, int* out)
 {
@@ -641,25 +653,33 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
     auto checked=[](cudaError_t result,const char* operation) {
         if(result!=cudaSuccess)throw std::runtime_error(std::string(operation)+": "+cudaGetErrorString(result));
     };
+    traceCudaError("detect:start");
     checked(cudaEventRecord(preprocessStartEvent,stream),"Preprocess timing");
+    traceCudaError("detect:eventRecord preprocessStart");
     if(!gpu.empty())preProcess(gpu);else preProcess(cpu);
     checked(cudaEventRecord(inferenceStartEvent,stream),"Inference timing");
     if(useCudaGraph&&cudaGraphCaptured)
     {
         launchCudaGraph();
+        traceCudaError("detect:launchCudaGraph");
         checked(cudaEventRecord(copyCompleteEvent,stream),"Copy timing");
+        traceCudaError("detect:eventRecord copyComplete");
     }
     else
     {
         if(!context->enqueueV3(stream))throw std::runtime_error("TensorRT enqueue failed.");
+        traceCudaError("detect:enqueueV3");
         checked(cudaEventRecord(inferenceCompleteEvent,stream),"Inference completion");
+        traceCudaError("detect:eventRecord inferenceComplete");
         for(const auto& name:outputNames)
         {
             const auto host=pinnedOutputBuffers.find(name);
             if(host==pinnedOutputBuffers.end()||!host->second)throw std::runtime_error("Missing model output buffer.");
             checked(cudaMemcpyAsync(host->second,outputBindings[name],outputSizes[name],cudaMemcpyDeviceToHost,stream),"Output copy");
+            traceCudaError("detect:memcpyDtoH");
         }
         checked(cudaEventRecord(copyCompleteEvent,stream),"Copy completion");
+        traceCudaError("detect:eventRecord copyComplete");
     }
     checked(cudaEventSynchronize(copyCompleteEvent),"Inference execution");
     const auto postStarted=std::chrono::steady_clock::now();
@@ -890,6 +910,7 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
     default:
         return;
     }
+    traceCudaError("preprocess:cvtColor");
 
     // Aspect-preserved letterbox on GPU (same math as CPU path). Fused chain on
     // one stream: cvtColor -> resize -> pad(114) -> convertTo -> hwc_to_chw_norm.
@@ -904,16 +925,21 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
     img_scale = scale; imageScaleY = static_cast<double>(scale);
 
     gpuResizedBuffer.setTo(cv::Scalar(114, 114, 114), cvStream);
+    traceCudaError("preprocess:setTo");
     // Only an exact size match may bypass the letterbox: a plain copyTo into the
     // shared destination would call _dst.create(src.size()) and shrink it (e.g.
     // 320 on a 640 engine, scale=2, where newW/newH already equal w/h).
     if (bgrFrame.cols != w || bgrFrame.rows != h)
     {
         cv::cuda::resize(bgrFrame, gpuLetterboxTmp, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR, cvStream);
+        traceCudaError("preprocess:resize");
         cv::Rect roi(static_cast<int>(std::lround(padX)), static_cast<int>(std::lround(padY)), newW, newH);
         roi &= cv::Rect(0, 0, w, h);
         if (roi.width > 0 && roi.height > 0)
+        {
             gpuLetterboxTmp(cv::Rect(0, 0, roi.width, roi.height)).copyTo(gpuResizedBuffer(roi), cvStream);
+            traceCudaError("preprocess:copyToRoi");
+        }
     }
     else
     {
@@ -921,8 +947,10 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
         // reallocates the destination, so gpuResizedBuffer keeps its (h,w) pitch.
         cv::cuda::GpuMat dstRoi = gpuResizedBuffer(cv::Rect(0, 0, newW, newH));
         bgrFrame.copyTo(dstRoi, cvStream);
+        traceCudaError("preprocess:copyToRoi");
     }
     gpuResizedBuffer.convertTo(gpuFloatBuffer, CV_32FC3, 1.0 / 255.0, 0.0, cvStream);
+    traceCudaError("preprocess:convertTo");
 
     // One-shot diagnostic snapshot (first GPU preprocess in this process): the
     // measured layout of every buffer involved in the kernel geometry.
@@ -988,6 +1016,7 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
         gpuFloatBuffer.cols,
         gpuFloatBuffer.rows,
         stream);
+    traceCudaError("preprocess:launch");
 
     if (config.verbose)
     {
