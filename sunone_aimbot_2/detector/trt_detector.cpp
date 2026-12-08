@@ -94,7 +94,9 @@ TrtDetector::TrtDetector()
     // (cudaErrorStreamCaptureImplicit). A non-blocking stream decouples the
     // inference stream from the legacy stream; with ThreadLocal capture the
     // capture thread's interop work is then unaffected.
-    cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+    const cudaError_t streamError = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+    if (streamError != cudaSuccess)
+        throw std::runtime_error(std::string("CUDA inference stream creation failed: ") + cudaGetErrorString(streamError));
 }
 
 TrtDetector::~TrtDetector()
@@ -211,9 +213,11 @@ void TrtDetector::captureCudaGraph()
     cudaStreamSynchronize(stream);
 
     // Thread-local capture: only work issued by this thread on this stream is
-    // baked into the graph. Global mode would also capture foreign streams,
-    // e.g. the capture thread's Map/memcpy/Unmap on the NULL stream, and
-    // replay them on every inference -> illegal memory access.
+    // baked into the graph; potentially unsafe calls from other threads are
+    // ignored by the capture. Global mode does not capture foreign streams
+    // either: it forbids potentially unsafe calls in every thread for the whole
+    // capture window, so the capture thread's Map/memcpy/Unmap on the NULL
+    // stream would be rejected (cudaThreadExchangeStreamCaptureMode).
     cudaError_t st = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
     if (st != cudaSuccess) {
         std::cerr << "[Detector] BeginCapture failed: "
@@ -841,6 +845,13 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
 
     if (c != 3)
         return;
+
+    // The engine input shape is the single source of truth for the buffers the
+    // preprocessing chain fills; re-align them on the launch geometry (no-op
+    // when already matching) and refuse to launch instead of corrupting.
+    if (gpuResizedBuffer.rows != h || gpuResizedBuffer.cols != w) gpuResizedBuffer.create(h, w, CV_8UC3);
+    if (gpuFloatBuffer.rows != h || gpuFloatBuffer.cols != w) gpuFloatBuffer.create(h, w, CV_32FC3);
+    if (gpuFloatBuffer.rows != h || gpuFloatBuffer.cols != w || gpuResizedBuffer.rows != h || gpuResizedBuffer.cols != w) throw std::runtime_error("Preprocess buffer geometry does not match engine input");
 
     cv::cuda::GpuMat bgrFrame;
     switch (frame.channels())

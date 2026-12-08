@@ -1,6 +1,7 @@
 #include "nodes/node_config_bridge.h"
 #include "config/config.h"
 #include "depth/model_path.h"
+#include "fs_utf8.h"
 #include "node_previous_starters.h"
 #include <iostream>
 #include <stdexcept>
@@ -174,7 +175,7 @@ void testDepthModelsResolveSharedLegacyAndCustomLocations()
     std::filesystem::create_directory("depth_models");{std::ofstream file("depth_models/shared.onnx");file<<"legacy fixture";}
     require(depth_anything::resolveModelPath("shared.onnx",resolved,error)&&std::filesystem::u8path(resolved)==files.path/"depth_models/shared.onnx","A legacy bare depth path changed its selected file");
     std::filesystem::create_directory("custom");{std::ofstream file("custom/chosen.engine");file<<"custom fixture";}
-    require(depth_anything::resolveModelPath((files.path/"custom/chosen.engine").string(),resolved,error)&&std::filesystem::u8path(resolved)==files.path/"custom/chosen.engine","The depth file picker cannot use an explicit custom path");
+    require(depth_anything::resolveModelPath(aimbot::fsUtf8(files.path/"custom/chosen.engine"),resolved,error)&&std::filesystem::u8path(resolved)==files.path/"custom/chosen.engine","The depth file picker cannot use an explicit custom path");
     require(!depth_anything::resolveModelPath("models/missing.onnx",resolved,error)&&resolved.empty()&&!error.empty(),"A missing depth model retains a stale resolved path");
 }
 void testLegacyMouseProfilesBecomeDisabledCalibrationNodes()

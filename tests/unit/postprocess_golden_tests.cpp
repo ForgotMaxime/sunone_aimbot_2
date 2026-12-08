@@ -1,5 +1,5 @@
 // Golden tests for detector post-processing (backend independent).
-// - NMS() must match cv::dnn::NMSBoxes applied per class on a fixed fixture.
+// - NMS() must match the naive reference NMS applied per class on a fixed fixture.
 // - Overlapping boxes of different classes must both survive (per-class NMS).
 // - postProcessYoloDML() decoders are pinned on fixed xyxy / feature-major inputs.
 #include "detector/postProcess.h"
@@ -55,9 +55,9 @@ bool sameDetections(std::vector<Detection> a, std::vector<Detection> b)
     return true;
 }
 
-// Reference: self-contained naive per-class greedy NMS. Deliberately not
-// cv::dnn::NMSBoxes so the golden test stays hermetic and does not depend on
-// quirks of any particular OpenCV build.
+// Reference: self-contained naive reference per-class greedy NMS. Not backed
+// by any OpenCV NMS, so the golden test stays hermetic and does not depend on
+// quirks of a particular OpenCV build.
 float boxIou(const Detection& a, const Detection& b)
 {
     const int x1 = std::max(a.box.x, b.box.x);

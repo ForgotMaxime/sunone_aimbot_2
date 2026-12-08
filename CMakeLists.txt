@@ -17,8 +17,8 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# C++20 deprecation noise kept at warning level project-wide: u8path and
-# atomic<shared_ptr> have historical behavior the codebase relies on.
+# C++20 deprecations silenced for every target (see add_compile_definitions
+# below): u8path and atomic<shared_ptr> keep their historical behavior.
 add_compile_definitions(
     _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
     _SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING
@@ -420,9 +420,6 @@ target_compile_definitions(ai PRIVATE
     NOMINMAX
     # C++/WinRT still includes the experimental coroutine header in C++17 mode.
     _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
-    # C++20 build: keep historical u8path/atomic<shared_ptr> behavior.
-    _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING
-    _SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING
 )
 
 if(MSVC)
