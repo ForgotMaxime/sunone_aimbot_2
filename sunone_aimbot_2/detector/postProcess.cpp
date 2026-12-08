@@ -496,7 +496,11 @@ void NMS(std::vector<Detection>& detections, float nmsThreshold, std::chrono::du
     if (useAvx2)
     {
         size_t i = 0;
-        for (; i + 4 <= count; i += 4)
+        // 8-wide AVX2: only full vectors are safe to load/store; the tail is
+        // handled by the scalar loop below. The old `i + 4 <= count` step of 4
+        // read/wrote 8 floats, overflowing the area/x2/y2 vectors by 4 floats
+        // on every call (intermittent heap corruption, 0xC0000374).
+        for (; i + 8 <= count; i += 8)
         {
             const __m256 w = _mm256_sub_ps(_mm256_loadu_ps(&x2[i]), _mm256_loadu_ps(&x1[i]));
             const __m256 h = _mm256_sub_ps(_mm256_loadu_ps(&y2[i]), _mm256_loadu_ps(&y1[i]));
