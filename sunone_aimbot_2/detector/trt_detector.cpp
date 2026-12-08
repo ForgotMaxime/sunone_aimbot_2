@@ -970,6 +970,16 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
         throw std::runtime_error(message.str());
     }
 
+    // cudaGetLastError() is per-thread and sticky, so swallow whatever an earlier
+    // CUDA call in this thread left behind (OpenCV resize/convertTo/setTo, event
+    // record) BEFORE the launch: the post-launch check then only sees this launch.
+    if (config.verbose)
+    {
+        const cudaError_t pre = cudaGetLastError();
+        if (pre != cudaSuccess)
+            std::cerr << "[Detector] pre-launch stale CUDA error: " << cudaGetErrorString(pre) << std::endl;
+    }
+
     // Verified: cols/rows are the only geometry the kernel is allowed to see.
     launch_hwc_to_chw_norm(
         gpuFloatBuffer.ptr<float>(),
@@ -981,10 +991,26 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
 
     if (config.verbose)
     {
-        const cudaError_t err = cudaGetLastError();
-        if (err != cudaSuccess)
+        const cudaError_t post = cudaGetLastError();
+        if (post != cudaSuccess)
         {
-            std::cerr << "[Detector] preprocess kernel launch error: " << cudaGetErrorString(err) << std::endl;
+            std::cerr << "[Detector] preprocess kernel launch error: " << cudaGetErrorString(post)
+                << " src=" << static_cast<const void*>(gpuFloatBuffer.ptr<float>())
+                << " step=" << gpuFloatBuffer.step
+                << " cols=" << gpuFloatBuffer.cols
+                << " rows=" << gpuFloatBuffer.rows
+                << " dst=" << (inputBuffer ? "non-null" : "nullptr")
+                << " stream=" << (stream ? "non-null" : "nullptr")
+                << std::endl;
+            // One-shot device sync: tells a launch-argument error (sync succeeds)
+            // from an execution error (sync reports it) without blocking every frame.
+            static std::atomic<bool> syncErrorLogged{false};
+            if (!syncErrorLogged.exchange(true, std::memory_order_relaxed))
+            {
+                const cudaError_t sync = cudaStreamSynchronize(stream);
+                std::cerr << "[Detector] preprocess synchronous CUDA error: "
+                    << cudaGetErrorString(sync) << std::endl;
+            }
         }
     }
 }
