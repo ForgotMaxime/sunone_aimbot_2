@@ -203,7 +203,11 @@ void TrtDetector::captureCudaGraph()
     }
     cudaStreamSynchronize(stream);
 
-    cudaError_t st = cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
+    // Thread-local capture: only work issued by this thread on this stream is
+    // baked into the graph. Global mode would also capture foreign streams,
+    // e.g. the capture thread's Map/memcpy/Unmap on the NULL stream, and
+    // replay them on every inference -> illegal memory access.
+    cudaError_t st = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
     if (st != cudaSuccess) {
         std::cerr << "[Detector] BeginCapture failed: "
             << cudaGetErrorString(st) << std::endl;

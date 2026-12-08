@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #define _WINSOCKAPI_
 #include <winsock2.h>
 #include <Windows.h>
@@ -616,6 +618,17 @@ bool DuplicationAPIScreenCapture::GetNextFrameGpu(
     frameCtx.texture->Release();
 
     // Synchronous map on the NULL stream: ordered after the D3D copy.
+    // Sticky-error probe: CUDA errors are sticky per context, so a fault from
+    // earlier async work (inference/preprocess on another thread) surfaces
+    // here. Clearing first tells us whether the Map itself is at fault.
+    {
+        const cudaError_t pending = cudaGetLastError();
+        if (pending != cudaSuccess)
+        {
+            std::cerr << "[DDA] pre-map sticky CUDA error from earlier async work (not the map): "
+                << cudaGetErrorString(pending) << std::endl;
+        }
+    }
     cudaError_t cuErr = cudaGraphicsMapResources(1, &destResource, 0);
     if (cuErr != cudaSuccess)
     {
@@ -685,6 +698,35 @@ bool DuplicationAPIScreenCapture::createCudaInteropTexture()
         return false;
 
     releaseCudaInteropTexture();
+
+    {
+        int cudaDevice = -1;
+        cudaDeviceProp props{};
+        std::string adapterDesc = "?";
+        if (d3dDevice)
+        {
+            IDXGIDevice* dxgiDev = nullptr;
+            if (SUCCEEDED(d3dDevice->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)))
+            {
+                IDXGIAdapter* dxgiAdapter = nullptr;
+                if (SUCCEEDED(dxgiDev->GetParent(__uuidof(IDXGIAdapter), (void**)&dxgiAdapter)))
+                {
+                    DXGI_ADAPTER_DESC ad{};
+                    if (SUCCEEDED(dxgiAdapter->GetDesc(&ad)))
+                        adapterDesc = WideToUtf8(ad.Description);
+                    dxgiAdapter->Release();
+                }
+                dxgiDev->Release();
+            }
+        }
+        if (cudaGetDevice(&cudaDevice) == cudaSuccess &&
+            cudaGetDeviceProperties(&props, cudaDevice) == cudaSuccess)
+        {
+            std::cerr << "[DDA] interop init: cudaDevice=" << cudaDevice << " (" << props.name
+                << ") d3dAdapter=" << adapterDesc
+                << " region=" << regionWidth << "x" << regionHeight << std::endl;
+        }
+    }
 
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = regionWidth;
