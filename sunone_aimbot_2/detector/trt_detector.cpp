@@ -44,18 +44,6 @@ static bool error_logged = false;
 // preprocess call) so the log always carries the real buffer layout.
 static std::atomic<bool> preprocessGeometryLogged{false};
 
-// One-shot CUDA error tracer: consume the per-thread error at each checkpoint so
-// the first failing step is named, then keep consuming without logging.
-static void traceCudaError(const char* where)
-{
-    static std::atomic<bool> reported{false};
-    if (!config.verbose) return;
-    const cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess && !reported.exchange(true, std::memory_order_relaxed))
-        std::cerr << "[CUDA-TRACE] first failing step: " << where
-                  << " -> " << cudaGetErrorString(err) << std::endl;
-}
-
 namespace {
 bool tryGetDimInt(int64_t value, int* out)
 {
@@ -544,7 +532,7 @@ void TrtDetector::initialize(const std::string& modelFile,const NodeGraph::Node&
 
     // Event creation must not be assumed: a null event makes cudaEventRecord /
     // cudaEventSynchronize / cudaEventElapsedTime return "invalid argument" and
-    // leaves the D2H copy unsynchronized (stale TensorRT outputs).
+    // leaves the D2H copy unsynchronized (out-of-date TensorRT outputs).
     const cudaError_t preprocessEventError = cudaEventCreate(&preprocessStartEvent);
     const cudaError_t inferenceEventError = cudaEventCreate(&inferenceStartEvent);
     const cudaError_t inferenceDoneEventError = cudaEventCreate(&inferenceCompleteEvent);
@@ -658,7 +646,6 @@ std::vector<Detection> TrtDetector::detect(const cv::Mat& frame,const NodeGraph:
 
 std::vector<Detection> TrtDetector::detect(const NodeGraph::FrameStream& frame,const NodeGraph::Node& settings)
 {
-    traceCudaError("detect:entry-noop");
     const auto storage=NodeVision::storage(frame);
     if(!storage)return {};
     if(frame->gpu&&!storage->gpu.empty())return inferGraphFrame(cv::Mat(),storage->gpu,settings);
@@ -674,43 +661,33 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
     auto checked=[](cudaError_t result,const char* operation) {
         if(result!=cudaSuccess)throw std::runtime_error(std::string(operation)+": "+cudaGetErrorString(result));
     };
-    traceCudaError("detect:start");
     checked(cudaEventRecord(preprocessStartEvent,stream),"Preprocess timing");
-    traceCudaError("detect:eventRecord preprocessStart");
     if(!gpu.empty())preProcess(gpu);else preProcess(cpu);
     checked(cudaEventRecord(inferenceStartEvent,stream),"Inference timing");
     if(useCudaGraph&&cudaGraphCaptured)
     {
         launchCudaGraph();
-        traceCudaError("detect:launchCudaGraph");
         // Timing events stay OUTSIDE the graph (see captureCudaGraph): on the
         // stream timeline inferenceStart (recorded just above) marks the graph
         // launch, so inferenceMs covers inference + the D2H copies baked into the
         // graph, and copyMs is ~0 by construction. The non-graph path below keeps
         // its original split (enqueue, then copies, then copyComplete).
         checked(cudaEventRecord(inferenceCompleteEvent,stream),"Inference completion");
-        traceCudaError("detect:eventRecord inferenceComplete");
         checked(cudaEventRecord(copyCompleteEvent,stream),"Copy timing");
-        traceCudaError("detect:eventRecord copyComplete");
     }
     else
     {
         if(!context->enqueueV3(stream))throw std::runtime_error("TensorRT enqueue failed.");
-        traceCudaError("detect:enqueueV3");
         checked(cudaEventRecord(inferenceCompleteEvent,stream),"Inference completion");
-        traceCudaError("detect:eventRecord inferenceComplete");
         for(const auto& name:outputNames)
         {
             const auto host=pinnedOutputBuffers.find(name);
             if(host==pinnedOutputBuffers.end()||!host->second)throw std::runtime_error("Missing model output buffer.");
             checked(cudaMemcpyAsync(host->second,outputBindings[name],outputSizes[name],cudaMemcpyDeviceToHost,stream),"Output copy");
-            traceCudaError("detect:memcpyDtoH");
         }
         checked(cudaEventRecord(copyCompleteEvent,stream),"Copy completion");
-        traceCudaError("detect:eventRecord copyComplete");
     }
     checked(cudaEventSynchronize(copyCompleteEvent),"Inference execution");
-    traceCudaError("detect:eventSync copyComplete");
     const auto postStarted=std::chrono::steady_clock::now();
     for(const auto& name:outputNames)
     {
@@ -728,25 +705,13 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
             detections=postProcess(reinterpret_cast<const float*>(host->second),name,&lastNmsTime);
     }
     float preprocessMs=0,inferenceMs=0,copyMs=0;
-    const cudaError_t preprocessTiming = cudaEventElapsedTime(&preprocessMs,preprocessStartEvent,inferenceStartEvent);
-    traceCudaError("detect:elapsed preprocess");
-    const cudaError_t inferenceTiming = cudaEventElapsedTime(&inferenceMs,inferenceStartEvent,inferenceCompleteEvent);
-    traceCudaError("detect:elapsed inference");
-    const cudaError_t copyTiming = cudaEventElapsedTime(&copyMs,inferenceCompleteEvent,copyCompleteEvent);
-    traceCudaError("detect:elapsed copy");
-    // Telemetry only: surface a persistent timing-query failure once, never throw.
-    static std::atomic<bool> timingFailureLogged{false};
-    if (config.verbose
-        && (preprocessTiming != cudaSuccess || inferenceTiming != cudaSuccess || copyTiming != cudaSuccess)
-        && !timingFailureLogged.exchange(true, std::memory_order_relaxed))
-        std::cerr << "[Detector] timing query failed: preprocess=" << cudaGetErrorString(preprocessTiming)
-            << " inference=" << cudaGetErrorString(inferenceTiming)
-            << " copy=" << cudaGetErrorString(copyTiming) << std::endl;
+    cudaEventElapsedTime(&preprocessMs,preprocessStartEvent,inferenceStartEvent);
+    cudaEventElapsedTime(&inferenceMs,inferenceStartEvent,inferenceCompleteEvent);
+    cudaEventElapsedTime(&copyMs,inferenceCompleteEvent,copyCompleteEvent);
     lastPreprocessTime=std::chrono::duration<double,std::milli>(preprocessMs);
     lastInferenceTime=std::chrono::duration<double,std::milli>(inferenceMs);
     lastCopyTime=std::chrono::duration<double,std::milli>(copyMs);
     lastPostprocessTime=std::chrono::steady_clock::now()-postStarted;
-    traceCudaError("detect:end");
     return detections;
 }
 
@@ -951,7 +916,6 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
     default:
         return;
     }
-    traceCudaError("preprocess:cvtColor");
 
     // Aspect-preserved letterbox on GPU (same math as CPU path). Fused chain on
     // one stream: cvtColor -> resize -> pad(114) -> convertTo -> hwc_to_chw_norm.
@@ -966,21 +930,16 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
     img_scale = scale; imageScaleY = static_cast<double>(scale);
 
     gpuResizedBuffer.setTo(cv::Scalar(114, 114, 114), cvStream);
-    traceCudaError("preprocess:setTo");
     // Only an exact size match may bypass the letterbox: a plain copyTo into the
     // shared destination would call _dst.create(src.size()) and shrink it (e.g.
     // 320 on a 640 engine, scale=2, where newW/newH already equal w/h).
     if (bgrFrame.cols != w || bgrFrame.rows != h)
     {
         cv::cuda::resize(bgrFrame, gpuLetterboxTmp, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR, cvStream);
-        traceCudaError("preprocess:resize");
         cv::Rect roi(static_cast<int>(std::lround(padX)), static_cast<int>(std::lround(padY)), newW, newH);
         roi &= cv::Rect(0, 0, w, h);
         if (roi.width > 0 && roi.height > 0)
-        {
             gpuLetterboxTmp(cv::Rect(0, 0, roi.width, roi.height)).copyTo(gpuResizedBuffer(roi), cvStream);
-            traceCudaError("preprocess:copyToRoi");
-        }
     }
     else
     {
@@ -988,10 +947,8 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
         // reallocates the destination, so gpuResizedBuffer keeps its (h,w) pitch.
         cv::cuda::GpuMat dstRoi = gpuResizedBuffer(cv::Rect(0, 0, newW, newH));
         bgrFrame.copyTo(dstRoi, cvStream);
-        traceCudaError("preprocess:copyToRoi");
     }
     gpuResizedBuffer.convertTo(gpuFloatBuffer, CV_32FC3, 1.0 / 255.0, 0.0, cvStream);
-    traceCudaError("preprocess:convertTo");
 
     // One-shot diagnostic snapshot (first GPU preprocess in this process): the
     // measured layout of every buffer involved in the kernel geometry.
@@ -1039,16 +996,6 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
         throw std::runtime_error(message.str());
     }
 
-    // cudaGetLastError() is per-thread and sticky, so swallow whatever an earlier
-    // CUDA call in this thread left behind (OpenCV resize/convertTo/setTo, event
-    // record) BEFORE the launch: the post-launch check then only sees this launch.
-    if (config.verbose)
-    {
-        const cudaError_t pre = cudaGetLastError();
-        if (pre != cudaSuccess)
-            std::cerr << "[Detector] pre-launch stale CUDA error: " << cudaGetErrorString(pre) << std::endl;
-    }
-
     // Verified: cols/rows are the only geometry the kernel is allowed to see.
     launch_hwc_to_chw_norm(
         gpuFloatBuffer.ptr<float>(),
@@ -1057,32 +1004,6 @@ void TrtDetector::preProcess(const cv::cuda::GpuMat& frame)
         gpuFloatBuffer.cols,
         gpuFloatBuffer.rows,
         stream);
-    traceCudaError("preprocess:launch");
-
-    if (config.verbose)
-    {
-        const cudaError_t post = cudaGetLastError();
-        if (post != cudaSuccess)
-        {
-            std::cerr << "[Detector] preprocess kernel launch error: " << cudaGetErrorString(post)
-                << " src=" << static_cast<const void*>(gpuFloatBuffer.ptr<float>())
-                << " step=" << gpuFloatBuffer.step
-                << " cols=" << gpuFloatBuffer.cols
-                << " rows=" << gpuFloatBuffer.rows
-                << " dst=" << (inputBuffer ? "non-null" : "nullptr")
-                << " stream=" << (stream ? "non-null" : "nullptr")
-                << std::endl;
-            // One-shot device sync: tells a launch-argument error (sync succeeds)
-            // from an execution error (sync reports it) without blocking every frame.
-            static std::atomic<bool> syncErrorLogged{false};
-            if (!syncErrorLogged.exchange(true, std::memory_order_relaxed))
-            {
-                const cudaError_t sync = cudaStreamSynchronize(stream);
-                std::cerr << "[Detector] preprocess synchronous CUDA error: "
-                    << cudaGetErrorString(sync) << std::endl;
-            }
-        }
-    }
 }
 
 void TrtDetector::copyCpuTensorToDevice(const cv::Mat& bgrFloatFrame, int width, int height, void* inputBuffer)
