@@ -87,7 +87,14 @@ TrtDetector::TrtDetector()
     numClasses(0)
 {
     stream = nullptr;
-    cudaStreamCreate(&stream);
+    // NonBlocking: a blocking stream implicitly synchronizes with the legacy
+    // (NULL) stream. While a blocking stream is capturing a CUDA graph, CUDA
+    // makes the legacy stream unusable, so the DDA capture thread's
+    // cudaGraphicsMapResources/cudaMemcpy2DFromArray on stream 0 fails
+    // (cudaErrorStreamCaptureImplicit). A non-blocking stream decouples the
+    // inference stream from the legacy stream; with ThreadLocal capture the
+    // capture thread's interop work is then unaffected.
+    cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
 }
 
 TrtDetector::~TrtDetector()
