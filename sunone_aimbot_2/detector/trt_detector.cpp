@@ -539,10 +539,27 @@ void TrtDetector::initialize(const std::string& modelFile,const NodeGraph::Node&
     inferenceCompleteEvent = nullptr;
     copyCompleteEvent = nullptr;
 
-    cudaEventCreate(&preprocessStartEvent);
-    cudaEventCreate(&inferenceStartEvent);
-    cudaEventCreate(&inferenceCompleteEvent);
-    cudaEventCreate(&copyCompleteEvent);
+    // Event creation must not be assumed: a null event makes cudaEventRecord /
+    // cudaEventSynchronize / cudaEventElapsedTime return "invalid argument" and
+    // leaves the D2H copy unsynchronized (stale TensorRT outputs).
+    const cudaError_t preprocessEventError = cudaEventCreate(&preprocessStartEvent);
+    const cudaError_t inferenceEventError = cudaEventCreate(&inferenceStartEvent);
+    const cudaError_t inferenceDoneEventError = cudaEventCreate(&inferenceCompleteEvent);
+    const cudaError_t copyEventError = cudaEventCreate(&copyCompleteEvent);
+    if (config.verbose)
+    {
+        std::cerr << "[Detector] timing events: preprocessStart=" << static_cast<const void*>(preprocessStartEvent)
+            << " inferenceStart=" << static_cast<const void*>(inferenceStartEvent)
+            << " inferenceComplete=" << static_cast<const void*>(inferenceCompleteEvent)
+            << " copyComplete=" << static_cast<const void*>(copyCompleteEvent)
+            << std::endl;
+    }
+    const cudaError_t eventError = preprocessEventError != cudaSuccess ? preprocessEventError
+        : inferenceEventError != cudaSuccess ? inferenceEventError
+        : inferenceDoneEventError != cudaSuccess ? inferenceDoneEventError
+        : copyEventError;
+    if (eventError != cudaSuccess)
+        throw std::runtime_error(std::string("CUDA timing event creation failed: ") + cudaGetErrorString(eventError));
 
     useCudaGraph = NodeGraph::parameter(settings,"use_cuda_graph")!=0&&pinnedOutputsEnabled;
     if (useCudaGraph)
@@ -638,6 +655,7 @@ std::vector<Detection> TrtDetector::detect(const cv::Mat& frame,const NodeGraph:
 
 std::vector<Detection> TrtDetector::detect(const NodeGraph::FrameStream& frame,const NodeGraph::Node& settings)
 {
+    traceCudaError("detect:entry-noop");
     const auto storage=NodeVision::storage(frame);
     if(!storage)return {};
     if(frame->gpu&&!storage->gpu.empty())return inferGraphFrame(cv::Mat(),storage->gpu,settings);
@@ -682,6 +700,7 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
         traceCudaError("detect:eventRecord copyComplete");
     }
     checked(cudaEventSynchronize(copyCompleteEvent),"Inference execution");
+    traceCudaError("detect:eventSync copyComplete");
     const auto postStarted=std::chrono::steady_clock::now();
     for(const auto& name:outputNames)
     {
@@ -700,12 +719,16 @@ std::vector<Detection> TrtDetector::inferGraphFrame(const cv::Mat& cpu,const cv:
     }
     float preprocessMs=0,inferenceMs=0,copyMs=0;
     cudaEventElapsedTime(&preprocessMs,preprocessStartEvent,inferenceStartEvent);
+    traceCudaError("detect:elapsed preprocess");
     cudaEventElapsedTime(&inferenceMs,inferenceStartEvent,inferenceCompleteEvent);
+    traceCudaError("detect:elapsed inference");
     cudaEventElapsedTime(&copyMs,inferenceCompleteEvent,copyCompleteEvent);
+    traceCudaError("detect:elapsed copy");
     lastPreprocessTime=std::chrono::duration<double,std::milli>(preprocessMs);
     lastInferenceTime=std::chrono::duration<double,std::milli>(inferenceMs);
     lastCopyTime=std::chrono::duration<double,std::milli>(copyMs);
     lastPostprocessTime=std::chrono::steady_clock::now()-postStarted;
+    traceCudaError("detect:end");
     return detections;
 }
 
