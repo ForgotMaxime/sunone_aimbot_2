@@ -58,7 +58,7 @@
     {
       "name": "cuda-asan",
       "displayName": "CUDA ASan (test targets instrumented)",
-      "description": "CUDA backend with BUILD_TESTING=ON and AIMBOT_ASAN=ON: only the test executables get /fsanitize=address, ai and the .cu sources stay uninstrumented.",
+      "description": "Pre-merge gate, not an inner loop: CUDA backend with BUILD_TESTING=ON and AIMBOT_ASAN=ON (about 6.7x slower); only the test executables get /fsanitize=address, ai and the .cu sources stay uninstrumented.",
       "inherits": "base",
       "cacheVariables": {
         "AIMBOT_USE_CUDA": "ON",
@@ -158,6 +158,7 @@
     },
     {
       "name": "ci-stress",
+      "description": "Pre-merge gate only: 20 repetitions (until-fail) of the ci selection, about 63 s. Run on an IDLE machine; node_graph_regressions already failed once while a ninja build competed for the CPU, so a loaded host is not a valid result.",
       "configurePreset": "ci",
       "configuration": "Release",
       "output": {

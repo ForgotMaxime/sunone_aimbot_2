@@ -136,3 +136,26 @@ Flake observé : le premier run sur `build/cuda` (principal) a échoué sur
 after recovery ») alors qu'un build ninja tournait en parallèle ; relancé au
 repos, 9/9. Le test est sensible à la contention, pas à ce changement.
 
+## B4 — flake sous charge : non reproduit
+
+55 exécutions de `node_graph_regressions`, zéro échec :
+
+| charge | exécutions | résultat |
+|---|---|---|
+| 16 boucles CPU (1 par cœur, 75 s) | 10 (binaires b-tests) + 15 (binaires du principal) | 0 échec |
+| rebuild ninja réel (`ai`, `input_runtime_tests`, `node_graph_tests`) | 10 (binaires du principal) | 0 échec |
+| `ctest -R node_graph_regressions --repeat until-fail:20` + 16 boucles CPU | 20 | 0 échec, 62,92 s |
+
+Le chemin est déterministe à la lecture : `Fixture::estimateMotion` renvoie
+toujours une vélocité `{10,0}` avec `ready=true` (l'entrée Reset n'est pas
+connectée), `projectPoint` est pur, et la seule horloge du test est le throttle
+du preview (`max_fps=15`, 66,7 ms) comparé à `updatedAt`, avec des pauses de
+35 et 75 ms. Aucune correction n'a donc été faite : modifier le test sans cause
+identifiée serait du bricolage. Risque résiduel : un échec observé une fois
+sous charge réelle n'est pas expliqué, et l'absence de reproduction n'est pas
+une preuve d'absence de bug.
+
+Mesure de sortie : `ctest --test-dir build/cuda-release -C Release` → 9/9,
+10,89 s, machine au repos.
+
+

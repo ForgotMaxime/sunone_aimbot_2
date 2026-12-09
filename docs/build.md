@@ -204,6 +204,12 @@ points at `build/cuda-asan/asan-dumps/asan`, so create that folder before the
 run. The `ci-asan` preset keeps the DML ASan variant; it needs the DirectML
 NuGet packages and a DML OpenCV build and cannot configure offline.
 
+Gate policy: a plain `ctest` on a built tree is the inner loop. `cuda-asan`
+(about 6.7x slower) and `ci-stress` (20 repetitions, about 63 s) are pre-merge
+gates only, and both must run on an idle machine. A loaded host already produced
+one `node_graph_regressions` failure that did not reproduce in 55 runs under
+synthetic load, so timing-sensitive failures under load cannot be ruled out.
+
 ## 11. Troubleshooting
 
 | Problem | What to check |
