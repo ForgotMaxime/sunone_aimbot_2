@@ -1,0 +1,97 @@
+# Tour B — crédibilité des tests (presets `ci` / `ci-asan`)
+
+Date : 2026-12-09 · branche `test/b-credibility` · base `1b80db71`.
+
+## Ce qui change
+
+- `CMakePresets.json`
+  - `outputOnFailure` déplacé dans l'objet `output` (schéma CTest ; le champ
+    était au niveau racine du testPreset, ce qui rendait **tout** `cmake
+    --list-presets` invalide avec CMake 4.4).
+  - testPreset `ci` : JUnit `build/ci/test-results.xml`, filtre de labels
+    `unit|runtime|node|python`.
+  - configurePreset `ci-asan` (hérite de `ci`, `binaryDir` `build/ci-asan`,
+    `/fsanitize=address` en compile et link, `ASAN_SAVE_DUMPS` en cache),
+    buildPreset et testPreset `ci-asan` (JUnit `build/ci-asan/test-results.xml`).
+- `CMakeLists.txt` : `LABELS` ajoutés aux tests existants, aucune autre
+  modification (aucun test renommé, aucun `add_test` déplacé).
+
+## Répartition des labels
+
+| label   | tests |
+|---------|-------|
+| unit    | `overlay_window_geometry_regressions`, `postprocess_golden_regressions` |
+| runtime | `input_runtime_regressions`, `vision_outputs_regressions` |
+| node    | `node_graph_regressions`, `node_config_migration`, `config_migrate_regressions`, `node_editor_input_regressions` |
+| python  | `workflow_mcp_protocol_regressions` (seulement si Python3 est trouvé) |
+
+Critère : ce que le test exerce, pas sa durée. `unit` = logique pure sans
+backend/modèle/OS runtime ; `runtime` = vraie boucle worker/contrôle ou
+pipeline vision **sans** CUDA, inférence ORT, capture ni périphérique ;
+`node` = graphe de nœuds, migration config, éditeur ; `python` = tests Python
+workflow/MCP.
+
+Le filtre `include.label` est en regex et matche **chaque** label
+individuellement, donc `unit|runtime|node|python` sélectionne l'ensemble des
+tests actuels : le gate `ci` garde exactement la sémantique d'avant. Des
+sous-ensembles restent possibles avec `ctest --preset ci -L runtime` etc.
+Ajouter le label `python` au filtre (plutôt que l'exemple `unit|runtime|node`
+du brief) évite de faire disparaître silencieusement le test MCP du gate.
+
+## ASan MSVC : compatibilité runtime
+
+Contrairement à l'hypothèse du brief, `/fsanitize=address` **est** compatible
+avec les CRT statiques. Doc Microsoft (« AddressSanitizer language, build, and
+debugging reference ») : « The code produced with this option works with static
+and dynamic CRTs (for example, /MD, /MDd, /MT, and /MTd). » Vérifié sur cette
+machine : `cl /fsanitize=address /MT /Zi` + exécution → rapport ASan correct
+(`global-buffer-overflow`). Donc **aucune** cible n'a besoin d'être modifiée
+pour son `MSVC_RUNTIME_LIBRARY "MultiThreaded..."`.
+
+Deux vraies contraintes, elles, mesurées :
+
+1. **DLL ASan sur le PATH.** Un binaire `/MT` linke quand même
+   `clang_rt.asan_dynamic-x86_64.dll`. Lancé hors prompt développeur :
+   `STATUS_DLL_NOT_FOUND` (0xC0000135). `ctest --preset ci-asan` doit donc
+   tourner depuis un prompt VS (vcvars64) ou avec le `bin\Hostx64\x64` du
+   MSVC sur le PATH — sinon tous les tests échouent pour une raison qui n'a
+   rien à voir avec le code.
+2. **Incompatibles avec ASan** (doc MSVC) : `/ZI` (edit-and-continue), `/RTC`,
+   `/INCREMENTAL`, PGO. Le projet n'utilise ni `/RTC` ni `/ZI`
+   (`grep /RTC|/ZI` sur `CMakeLists.txt` : aucun résultat) et le build preset
+   est Release ; rien à changer.
+
+## ASAN_SAVE_DUMPS
+
+Le runtime MSVC traite cette variable comme un **nom de fichier**, pas un
+répertoire : il écrit `<valeur> .<pid>.dmp`. Mesuré : avec
+`ASAN_SAVE_DUMPS=<dir>/asan-dumps`, le fichier atterrit à côté
+(`asan-dumps .8140.dmp`, 0 octet) ; avec
+`ASAN_SAVE_DUMPS=<dir>/asan-dumps/asan`, il atterrit bien dans le répertoire
+(`asan .5928.dmp`, ~84 Mo). Le preset utilise donc la seconde forme et le
+répertoire `build/ci-asan/asan-dumps` doit exister avant le run
+(`New-Item -ItemType Directory build/ci-asan/asan-dumps`). Les dumps ne sont
+écrits qu'en cas d'erreur ASan.
+
+## Preuves (CMake 4.4.4, Ninja 1.13.2)
+
+```
+cmake --list-presets=all   -> exit 0, ci + ci-asan listés
+cmake --list-presets=build -> exit 0
+cmake --list-presets=test  -> exit 0
+python -c "import json;json.load(open('CMakePresets.json'))" -> exit 0
+cmake --preset ci          -> exit 1, "Microsoft.ML.OnnxRuntime.DirectML
+                              package directory was not found"
+```
+
+Le configure `ci` échoue **avant** la section tests : `packages/` (NuGet
+DirectML/ONNX) et OpenCV DML ne sont pas présents dans ce worktree, et le brief
+interdit de télécharger sans le dire. `ctest --preset ci` n'a donc pas été
+exécuté ici ; le repeat-until-fail reste celui mesuré par l'orchestrateur sur
+`build/cuda` (4 tests, 20 itérations, exit 0, 62,77 s).
+
+Sémantique du filtre et du JUnit validée hors dépôt avec un projet jetable
+(`Ninja Multi-Config`, mêmes clés de preset, 3 tests labellisés) :
+`ctest --preset probe` → 3/3 passés, `test-results.xml` écrit, résumé par label
+affiché, et `environment` du testPreset bien propagé au processus de test
+(`ASAN_SAVE_DUMPS` lu côté test).

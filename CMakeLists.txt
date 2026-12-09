@@ -773,4 +773,30 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME node_editor_input_regressions COMMAND node_editor_input_tests)
     set_tests_properties(node_editor_input_regressions PROPERTIES TIMEOUT 30)
+
+    # Labels are the selection axis used by the `ci` test preset filter
+    # (unit|runtime|node|python) and by `ctest -L <label>`. They describe what
+    # a test exercises, not how long it takes:
+    #   unit    - pure logic with no backend, model or OS runtime involvement
+    #   runtime - the real worker/control loop or vision pipeline without
+    #             CUDA, ORT inference, capture or physical input devices
+    #   node    - node graph, config migration/editor behaviour
+    #   python  - Python-side workflow/MCP protocol tests
+    set_tests_properties(
+        overlay_window_geometry_regressions
+        postprocess_golden_regressions
+        PROPERTIES LABELS "unit")
+    set_tests_properties(
+        input_runtime_regressions
+        vision_outputs_regressions
+        PROPERTIES LABELS "runtime")
+    set_tests_properties(
+        node_graph_regressions
+        node_config_migration
+        config_migrate_regressions
+        node_editor_input_regressions
+        PROPERTIES LABELS "node")
+    if(Python3_Interpreter_FOUND)
+        set_tests_properties(workflow_mcp_protocol_regressions PROPERTIES LABELS "python")
+    endif()
 endif()

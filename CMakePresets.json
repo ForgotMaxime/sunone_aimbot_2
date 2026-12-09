@@ -43,6 +43,17 @@
         "BUILD_TESTING": "ON",
         "AIMBOT_USE_SCCACHE": "OFF"
       }
+    },
+    {
+      "name": "ci-asan",
+      "displayName": "CI ASan (DML, no CUDA, MSVC /fsanitize=address)",
+      "inherits": "ci",
+      "binaryDir": "${sourceDir}/build/ci-asan",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "/fsanitize=address",
+        "CMAKE_EXE_LINKER_FLAGS": "/fsanitize=address",
+        "ASAN_SAVE_DUMPS": "${sourceDir}/build/ci-asan/asan-dumps"
+      }
     }
   ],
   "buildPresets": [
@@ -60,6 +71,11 @@
       "name": "ci",
       "configurePreset": "ci",
       "configuration": "Release"
+    },
+    {
+      "name": "ci-asan",
+      "configurePreset": "ci-asan",
+      "configuration": "Release"
     }
   ],
   "testPresets": [
@@ -67,7 +83,36 @@
       "name": "ci",
       "configurePreset": "ci",
       "configuration": "Release",
-      "outputOnFailure": true,
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/ci/test-results.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "timeout": 120
+      }
+    },
+    {
+      "name": "ci-asan",
+      "configurePreset": "ci-asan",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/ci-asan/test-results.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
+      "environment": {
+        "ASAN_SAVE_DUMPS": "${sourceDir}/build/ci-asan/asan-dumps/asan"
+      },
       "execution": {
         "noTestsAction": "error",
         "timeout": 120
