@@ -484,6 +484,11 @@ struct E2EResult
     double warmupSeconds = 0.0;
     bool frameAgeAvailable = false;
     std::string frameAgeNote;
+    // Fixed-interval freshness samples (unbiased): age of the last known
+    // present at each ~10 ms tick, whether or not a new frame arrived.
+    std::vector<double> fixedFrameAges;
+    size_t fixedTicks = 0;
+    size_t staleTicks = 0;
     std::vector<E2ESample> samples;
 };
 
@@ -614,11 +619,24 @@ E2EResult RunCudaE2EBenchmark(const CliOptions& options, const std::filesystem::
             result.frameAgeNote = error.what();
             frameProbe.reset();
         }
+
+        // Fixed-interval freshness sampler: every ~10 ms, age of the last known
+        // present, whether or not a new frame arrived. This is the unbiased view
+        // a consumer gets; probing only on arrival would always read near zero.
+        constexpr double kFixedSamplingMs = 10.0;
+        std::uint64_t lastPresentTimeQpc = 0;
+        std::uint64_t lastTickQpc = QpcNow();
+        bool presentSinceLastTick = false;
         for (int i = 0; i < options.runs; ++i)
         {
             DdaCaptureFrameInfo frameInfo;
             const bool haveFrameInfo = frameProbe && frameProbe->GetLastFrameInfo(&frameInfo);
             const std::uint64_t tAcquire = QpcNow();
+            if (haveFrameInfo && frameInfo.hasLastPresentTime && frameInfo.lastPresentTimeQpc > 0)
+            {
+                lastPresentTimeQpc = static_cast<std::uint64_t>(frameInfo.lastPresentTimeQpc);
+                presentSinceLastTick = true;
+            }
             auto detections = trt_detector.detect(frame, settings);
             const std::uint64_t tPost = QpcNow();
             result.lastDetections = detections.size();
@@ -647,6 +665,16 @@ E2EResult RunCudaE2EBenchmark(const CliOptions& options, const std::filesystem::
             sample.sendInputMs = QpcToMs(tPost, tSend);
             sample.totalMs += sample.sendInputMs;
             result.samples.push_back(sample);
+
+            if (lastPresentTimeQpc > 0 && QpcToMs(lastTickQpc, tAcquire) >= kFixedSamplingMs)
+            {
+                result.fixedFrameAges.push_back(QpcToMs(lastPresentTimeQpc, tAcquire));
+                ++result.fixedTicks;
+                if (!presentSinceLastTick)
+                    ++result.staleTicks;
+                presentSinceLastTick = false;
+                lastTickQpc = tAcquire;
+            }
         }
     }
     catch (const std::exception& e)
@@ -710,6 +738,19 @@ void PrintE2ESummary(const CliOptions& options, const E2EResult& result)
             std::cout << "WARNING: accumulated_frames P95 > 1: the capture pipeline already lags one "
                          "frame or more, so the staged latencies below describe stale frames.\n";
     }
+    if (!result.fixedFrameAges.empty())
+    {
+        std::vector<double> fixed = result.fixedFrameAges;
+        std::sort(fixed.begin(), fixed.end());
+        const double staleRate = result.fixedTicks > 0
+            ? 100.0 * static_cast<double>(result.staleTicks) / static_cast<double>(result.fixedTicks)
+            : 0.0;
+        std::cout << "frame_age_fixed_10ms (consumer freshness) p50=" << PercentileSorted(fixed, 0.50)
+                  << " p95=" << PercentileSorted(fixed, 0.95)
+                  << " p99=" << PercentileSorted(fixed, 0.99)
+                  << " ticks=" << result.fixedTicks
+                  << " stale=" << result.staleTicks << " (" << staleRate << "%)\n";
+    }
     if (result.status != "ok")
         std::cout << "status=" << result.status << " error=" << result.error << "\n";
 }
@@ -740,6 +781,8 @@ bool AppendE2ECsv(const CliOptions& options, const E2EResult& result, std::files
         "send_input_p50_ms,send_input_p95_ms,send_input_p99_ms,"
         "total_p50_ms,total_p95_ms,total_p99_ms,"
         "frame_age_p50_ms,frame_age_p95_ms,frame_age_p99_ms,frame_age_samples,accumulated_frames_p95,"
+        "frame_age_fixed_p50_ms,frame_age_fixed_p95_ms,frame_age_fixed_p99_ms,"
+        "fixed_frame_samples,stale_ticks,stale_ticks_pct,"
         "fps_p50,last_detections,error";
 
     bool writeHeader = true;
@@ -806,6 +849,19 @@ bool AppendE2ECsv(const CliOptions& options, const E2EResult& result, std::files
     file << frameAges.size() << ",";
     if (!frameAges.empty())
         file << AccumulatedFramesPercentile(result.samples, 0.95);
+    file << ",";
+    std::vector<double> fixedAges = result.fixedFrameAges;
+    std::sort(fixedAges.begin(), fixedAges.end());
+    if (!fixedAges.empty())
+        file << PercentileSorted(fixedAges, 0.50) << ","
+             << PercentileSorted(fixedAges, 0.95) << ","
+             << PercentileSorted(fixedAges, 0.99) << ",";
+    else
+        file << ",,,";
+    file << result.fixedTicks << ","
+         << result.staleTicks << ",";
+    if (result.fixedTicks > 0)
+        file << 100.0 * static_cast<double>(result.staleTicks) / static_cast<double>(result.fixedTicks);
     file << ","
          << fpsP50 << ","
          << result.lastDetections << ","
