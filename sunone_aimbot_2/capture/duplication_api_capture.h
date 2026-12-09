@@ -17,6 +17,9 @@ struct DdaCaptureFrameInfo
 {
     uint32_t accumulatedFrames = 0;
     bool hasLastPresentTime = false;
+    // QPC ticks of the last desktop present (DXGI_OUTDUPL_FRAME_INFO.LastPresentTime).
+    // 0 when the frame carried no present timestamp (mouse-only / metadata-only).
+    int64_t lastPresentTimeQpc = 0;
     bool hasLastMouseUpdateTime = false;
     bool pointerVisible = false;
     bool rectsCoalesced = false;
@@ -59,6 +62,10 @@ public:
         GpuCaptureStatus* status = nullptr,
         uint32_t* accumulatedFrames = nullptr,
         DdaCaptureFrameInfo* frameInfo = nullptr);
+    // Bench-only telemetry probe: acquires and immediately releases the pending
+    // frame to read its metadata. Never uploads, maps or returns pixels, and is
+    // not used by the runtime capture loop.
+    bool GetLastFrameInfo(DdaCaptureFrameInfo* frameInfo);
 #endif
 
 private:

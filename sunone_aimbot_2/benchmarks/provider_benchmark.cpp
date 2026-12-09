@@ -20,12 +20,14 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "config.h"
+#include "duplication_api_capture.h"
 #include "other_tools.h"
 #include "provider_benchmark.h"
 #include "trt_detector.h"
@@ -460,6 +462,11 @@ struct E2ESample
     double postprocessMs = 0.0;
     double sendInputMs = 0.0;
     double totalMs = 0.0;
+    // Freshness of the desktop frame observed at the start of this iteration,
+    // from DXGI_OUTDUPL_FRAME_INFO.LastPresentTime. Negative means the frame
+    // carried no present timestamp (mouse-only tick): never invented.
+    double frameAgeMs = -1.0;
+    uint32_t accumulatedFrames = 0;
 };
 
 struct E2EResult
@@ -475,6 +482,13 @@ struct E2EResult
     size_t lastDetections = 0;
     double loadSeconds = 0.0;
     double warmupSeconds = 0.0;
+    bool frameAgeAvailable = false;
+    std::string frameAgeNote;
+    // Fixed-interval freshness samples (unbiased): age of the last known
+    // present at each ~10 ms tick, whether or not a new frame arrived.
+    std::vector<double> fixedFrameAges;
+    size_t fixedTicks = 0;
+    size_t staleTicks = 0;
     std::vector<E2ESample> samples;
 };
 
@@ -512,6 +526,34 @@ double StagePercentile(const std::vector<E2ESample>& samples, double E2ESample::
     values.reserve(samples.size());
     for (const auto& sample : samples)
         values.push_back(sample.*field);
+    std::sort(values.begin(), values.end());
+    return PercentileSorted(values, p);
+}
+
+// Frame-age statistics only over samples that actually carried a present
+// timestamp; mouse-only ticks stay out of the distribution instead of counting
+// as a fake zero.
+std::vector<double> FrameAgeValues(const std::vector<E2ESample>& samples)
+{
+    std::vector<double> values;
+    for (const auto& sample : samples)
+        if (sample.frameAgeMs >= 0.0)
+            values.push_back(sample.frameAgeMs);
+    std::sort(values.begin(), values.end());
+    return values;
+}
+
+double FrameAgePercentile(const std::vector<double>& sorted, double p)
+{
+    return PercentileSorted(sorted, p);
+}
+
+double AccumulatedFramesPercentile(const std::vector<E2ESample>& samples, double p)
+{
+    std::vector<double> values;
+    for (const auto& sample : samples)
+        if (sample.frameAgeMs >= 0.0)
+            values.push_back(static_cast<double>(sample.accumulatedFrames));
     std::sort(values.begin(), values.end());
     return PercentileSorted(values, p);
 }
@@ -554,14 +596,62 @@ E2EResult RunCudaE2EBenchmark(const CliOptions& options, const std::filesystem::
         result.warmupSeconds = std::chrono::duration<double>(Clock::now() - warmupStart).count();
 
         result.samples.reserve(options.runs > 0 ? static_cast<size_t>(options.runs) : 0u);
+
+        // Frame-age probe: a read-only DXGI duplication client used only to read
+        // DXGI_OUTDUPL_FRAME_INFO (LastPresentTime / AccumulatedFrames). It never
+        // feeds the detector and never changes a decision. If another exclusive
+        // capture owns the output, the columns stay empty instead of failing the
+        // benchmark.
+        std::unique_ptr<DuplicationAPIScreenCapture> frameProbe;
+        try
+        {
+            frameProbe = std::make_unique<DuplicationAPIScreenCapture>(
+                frame.cols, frame.rows, config.monitor_idx, config.capture_monitor_device);
+            result.frameAgeAvailable = frameProbe->isInitialized();
+            if (!result.frameAgeAvailable)
+            {
+                result.frameAgeNote = "duplication initialization failed";
+                frameProbe.reset();
+            }
+        }
+        catch (const std::exception& error)
+        {
+            result.frameAgeNote = error.what();
+            frameProbe.reset();
+        }
+
+        // Fixed-interval freshness sampler: every ~10 ms, age of the last known
+        // present, whether or not a new frame arrived. This is the unbiased view
+        // a consumer gets; probing only on arrival would always read near zero.
+        constexpr double kFixedSamplingMs = 10.0;
+        std::uint64_t lastPresentTimeQpc = 0;
+        std::uint64_t lastTickQpc = QpcNow();
+        bool presentSinceLastTick = false;
         for (int i = 0; i < options.runs; ++i)
         {
+            DdaCaptureFrameInfo frameInfo;
+            const bool haveFrameInfo = frameProbe && frameProbe->GetLastFrameInfo(&frameInfo);
             const std::uint64_t tAcquire = QpcNow();
+            if (haveFrameInfo && frameInfo.hasLastPresentTime && frameInfo.lastPresentTimeQpc > 0)
+            {
+                lastPresentTimeQpc = static_cast<std::uint64_t>(frameInfo.lastPresentTimeQpc);
+                presentSinceLastTick = true;
+            }
             auto detections = trt_detector.detect(frame, settings);
             const std::uint64_t tPost = QpcNow();
             result.lastDetections = detections.size();
 
             E2ESample sample;
+            if (haveFrameInfo && frameInfo.hasLastPresentTime && frameInfo.lastPresentTimeQpc > 0)
+            {
+                // Age at delivery: the desktop present this iteration would have
+                // consumed, compared to the moment its detection result exists.
+                // Measured at acquire it would always read ~0, because DXGI only
+                // hands over a frame that was just presented.
+                sample.frameAgeMs = QpcToMs(
+                    static_cast<std::uint64_t>(frameInfo.lastPresentTimeQpc), tPost);
+                sample.accumulatedFrames = frameInfo.accumulatedFrames;
+            }
             sample.preprocessMs = trt_detector.lastPreprocessTime.count();
             sample.inferenceMs =
                 (trt_detector.lastInferenceTime.count() + trt_detector.lastCopyTime.count());
@@ -575,6 +665,16 @@ E2EResult RunCudaE2EBenchmark(const CliOptions& options, const std::filesystem::
             sample.sendInputMs = QpcToMs(tPost, tSend);
             sample.totalMs += sample.sendInputMs;
             result.samples.push_back(sample);
+
+            if (lastPresentTimeQpc > 0 && QpcToMs(lastTickQpc, tAcquire) >= kFixedSamplingMs)
+            {
+                result.fixedFrameAges.push_back(QpcToMs(lastPresentTimeQpc, tAcquire));
+                ++result.fixedTicks;
+                if (!presentSinceLastTick)
+                    ++result.staleTicks;
+                presentSinceLastTick = false;
+                lastTickQpc = tAcquire;
+            }
         }
     }
     catch (const std::exception& e)
@@ -614,6 +714,43 @@ void PrintE2ESummary(const CliOptions& options, const E2EResult& result)
     const double totalP50 = StagePercentile(result.samples, &E2ESample::totalMs, 0.50);
     std::cout << "last_detections=" << result.lastDetections
               << " fps_p50=" << (totalP50 > 0.0 ? 1000.0 / totalP50 : 0.0) << "\n";
+    const std::vector<double> frameAges = FrameAgeValues(result.samples);
+    if (!result.frameAgeAvailable)
+    {
+        std::cout << "frame_age_ms=unavailable";
+        if (!result.frameAgeNote.empty())
+            std::cout << " reason=" << result.frameAgeNote;
+        std::cout << "\n";
+    }
+    else if (frameAges.empty())
+    {
+        std::cout << "frame_age_ms=no_samples (no LastPresentTime observed)\n";
+    }
+    else
+    {
+        const double accumulatedP95 = AccumulatedFramesPercentile(result.samples, 0.95);
+        std::cout << "frame_age_ms (present->result) p50=" << FrameAgePercentile(frameAges, 0.50)
+                  << " p95=" << FrameAgePercentile(frameAges, 0.95)
+                  << " p99=" << FrameAgePercentile(frameAges, 0.99)
+                  << " samples=" << frameAges.size() << "/" << result.samples.size()
+                  << " accumulated_frames_p95=" << accumulatedP95 << "\n";
+        if (accumulatedP95 > 1.0)
+            std::cout << "WARNING: accumulated_frames P95 > 1: the capture pipeline already lags one "
+                         "frame or more, so the staged latencies below describe stale frames.\n";
+    }
+    if (!result.fixedFrameAges.empty())
+    {
+        std::vector<double> fixed = result.fixedFrameAges;
+        std::sort(fixed.begin(), fixed.end());
+        const double staleRate = result.fixedTicks > 0
+            ? 100.0 * static_cast<double>(result.staleTicks) / static_cast<double>(result.fixedTicks)
+            : 0.0;
+        std::cout << "frame_age_fixed_10ms (consumer freshness) p50=" << PercentileSorted(fixed, 0.50)
+                  << " p95=" << PercentileSorted(fixed, 0.95)
+                  << " p99=" << PercentileSorted(fixed, 0.99)
+                  << " ticks=" << result.fixedTicks
+                  << " stale=" << result.staleTicks << " (" << staleRate << "%)\n";
+    }
     if (result.status != "ok")
         std::cout << "status=" << result.status << " error=" << result.error << "\n";
 }
@@ -642,7 +779,11 @@ bool AppendE2ECsv(const CliOptions& options, const E2EResult& result, std::files
         "inference_p50_ms,inference_p95_ms,inference_p99_ms,"
         "postprocess_p50_ms,postprocess_p95_ms,postprocess_p99_ms,"
         "send_input_p50_ms,send_input_p95_ms,send_input_p99_ms,"
-        "total_p50_ms,total_p95_ms,total_p99_ms,fps_p50,last_detections,error";
+        "total_p50_ms,total_p95_ms,total_p99_ms,"
+        "frame_age_p50_ms,frame_age_p95_ms,frame_age_p99_ms,frame_age_samples,accumulated_frames_p95,"
+        "frame_age_fixed_p50_ms,frame_age_fixed_p95_ms,frame_age_fixed_p99_ms,"
+        "fixed_frame_samples,stale_ticks,stale_ticks_pct,"
+        "fps_p50,last_detections,error";
 
     bool writeHeader = true;
     if (std::filesystem::exists(csvPath, ec) && !ec && std::filesystem::file_size(csvPath, ec) > 0)
@@ -697,7 +838,31 @@ bool AppendE2ECsv(const CliOptions& options, const E2EResult& result, std::files
          << StagePercentile(result.samples, &E2ESample::sendInputMs, 0.99) << ","
          << StagePercentile(result.samples, &E2ESample::totalMs, 0.50) << ","
          << StagePercentile(result.samples, &E2ESample::totalMs, 0.95) << ","
-         << StagePercentile(result.samples, &E2ESample::totalMs, 0.99) << ","
+         << StagePercentile(result.samples, &E2ESample::totalMs, 0.99) << ",";
+    const std::vector<double> frameAges = FrameAgeValues(result.samples);
+    if (!frameAges.empty())
+        file << FrameAgePercentile(frameAges, 0.50) << ","
+             << FrameAgePercentile(frameAges, 0.95) << ","
+             << FrameAgePercentile(frameAges, 0.99) << ",";
+    else
+        file << ",,,";
+    file << frameAges.size() << ",";
+    if (!frameAges.empty())
+        file << AccumulatedFramesPercentile(result.samples, 0.95);
+    file << ",";
+    std::vector<double> fixedAges = result.fixedFrameAges;
+    std::sort(fixedAges.begin(), fixedAges.end());
+    if (!fixedAges.empty())
+        file << PercentileSorted(fixedAges, 0.50) << ","
+             << PercentileSorted(fixedAges, 0.95) << ","
+             << PercentileSorted(fixedAges, 0.99) << ",";
+    else
+        file << ",,,";
+    file << result.fixedTicks << ","
+         << result.staleTicks << ",";
+    if (result.fixedTicks > 0)
+        file << 100.0 * static_cast<double>(result.staleTicks) / static_cast<double>(result.fixedTicks);
+    file << ","
          << fpsP50 << ","
          << result.lastDetections << ","
          << CsvEscape(result.error)

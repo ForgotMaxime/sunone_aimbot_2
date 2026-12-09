@@ -64,6 +64,7 @@ struct FrameContext
     bool hasAcquiredFrame = false;
     uint32_t accumulatedFrames = 0;
     bool hasLastPresentTime = false;
+    int64_t lastPresentTimeQpc = 0;
     bool hasLastMouseUpdateTime = false;
     bool pointerVisible = false;
     bool rectsCoalesced = false;
@@ -279,6 +280,7 @@ public:
         frameCtx.hasAcquiredFrame = true;
         frameCtx.accumulatedFrames = frameInfo.AccumulatedFrames;
         frameCtx.hasLastPresentTime = frameInfo.LastPresentTime.QuadPart != 0;
+        frameCtx.lastPresentTimeQpc = frameInfo.LastPresentTime.QuadPart;
         frameCtx.hasLastMouseUpdateTime = frameInfo.LastMouseUpdateTime.QuadPart != 0;
         frameCtx.pointerVisible = frameInfo.PointerPosition.Visible != FALSE;
         frameCtx.rectsCoalesced = frameInfo.RectsCoalesced != FALSE;
@@ -497,6 +499,7 @@ static void SetDdaCaptureFrameInfo(DdaCaptureFrameInfo* outInfo, const FrameCont
 
     outInfo->accumulatedFrames = frameCtx.accumulatedFrames;
     outInfo->hasLastPresentTime = frameCtx.hasLastPresentTime;
+    outInfo->lastPresentTimeQpc = frameCtx.lastPresentTimeQpc;
     outInfo->hasLastMouseUpdateTime = frameCtx.hasLastMouseUpdateTime;
     outInfo->pointerVisible = frameCtx.pointerVisible;
     outInfo->rectsCoalesced = frameCtx.rectsCoalesced;
@@ -508,6 +511,28 @@ static void ResetDdaCaptureFrameInfo(DdaCaptureFrameInfo* outInfo)
 {
     if (outInfo)
         *outInfo = DdaCaptureFrameInfo{};
+}
+
+bool DuplicationAPIScreenCapture::GetLastFrameInfo(DdaCaptureFrameInfo* frameInfo)
+{
+    ResetDdaCaptureFrameInfo(frameInfo);
+    if (!m_ddaManager || !m_ddaManager->m_duplication)
+        return false;
+
+    FrameContext frameCtx;
+    const HRESULT hr = m_ddaManager->AcquireFrame(frameCtx, 0);
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT)
+        return false;
+    if (FAILED(hr))
+    {
+        if (frameCtx.hasAcquiredFrame)
+            m_ddaManager->ReleaseFrame();
+        return false;
+    }
+
+    SetDdaCaptureFrameInfo(frameInfo, frameCtx);
+    m_ddaManager->ReleaseFrame();
+    return true;
 }
 
 bool DuplicationAPIScreenCapture::GetNextFrameGpu(
