@@ -43,6 +43,29 @@
         "BUILD_TESTING": "ON",
         "AIMBOT_USE_SCCACHE": "OFF"
       }
+    },
+    {
+      "name": "ci-asan",
+      "displayName": "CI ASan (DML, no CUDA, MSVC /fsanitize=address)",
+      "description": "Requires the DirectML NuGet packages and a DML OpenCV build; not configurable offline. Prefer cuda-asan for a runnable ASan gate on this machine.",
+      "inherits": "ci",
+      "binaryDir": "${sourceDir}/build/ci-asan",
+      "cacheVariables": {
+        "AIMBOT_ASAN": "ON",
+        "ASAN_SAVE_DUMPS": "${sourceDir}/build/ci-asan/asan-dumps"
+      }
+    },
+    {
+      "name": "cuda-asan",
+      "displayName": "CUDA ASan (test targets instrumented)",
+      "description": "Pre-merge gate, not an inner loop: CUDA backend with BUILD_TESTING=ON and AIMBOT_ASAN=ON (about 6.7x slower); only the test executables get /fsanitize=address, ai and the .cu sources stay uninstrumented.",
+      "inherits": "base",
+      "cacheVariables": {
+        "AIMBOT_USE_CUDA": "ON",
+        "BUILD_TESTING": "ON",
+        "AIMBOT_ASAN": "ON",
+        "AIMBOT_USE_SCCACHE": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -60,6 +83,16 @@
       "name": "ci",
       "configurePreset": "ci",
       "configuration": "Release"
+    },
+    {
+      "name": "ci-asan",
+      "configurePreset": "ci-asan",
+      "configuration": "Release"
+    },
+    {
+      "name": "cuda-asan",
+      "configurePreset": "cuda-asan",
+      "configuration": "Release"
     }
   ],
   "testPresets": [
@@ -67,8 +100,81 @@
       "name": "ci",
       "configurePreset": "ci",
       "configuration": "Release",
-      "outputOnFailure": true,
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/ci/test-results.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
       "execution": {
+        "noTestsAction": "error",
+        "timeout": 120
+      }
+    },
+    {
+      "name": "ci-asan",
+      "configurePreset": "ci-asan",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/ci-asan/test-results.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
+      "environment": {
+        "ASAN_SAVE_DUMPS": "${sourceDir}/build/ci-asan/asan-dumps/asan"
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "timeout": 120
+      }
+    },
+    {
+      "name": "cuda-asan",
+      "configurePreset": "cuda-asan",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/cuda-asan/test-results.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
+      "environment": {
+        "ASAN_SAVE_DUMPS": "${sourceDir}/build/cuda-asan/asan-dumps/asan"
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "timeout": 120
+      }
+    },
+    {
+      "name": "ci-stress",
+      "description": "Pre-merge gate only: 20 repetitions (until-fail) of the ci selection, about 63 s. Run on an IDLE machine; node_graph_regressions already failed once while a ninja build competed for the CPU, so a loaded host is not a valid result.",
+      "configurePreset": "ci",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/ci/test-results-stress.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
+      "execution": {
+        "repeat": {
+          "mode": "until-fail",
+          "count": 20
+        },
         "noTestsAction": "error",
         "timeout": 120
       }

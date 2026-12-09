@@ -174,6 +174,42 @@ ctest --test-dir build/cuda -C Release --output-on-failure
 
 Run `ai.exe` from the backend's output folder for a smoke test. See [provider benchmarks](guides/recipes.md#provider-benchmark) and [editor preview/benchmarks](guides/node-graphs.md#preview-and-performance-checks) for isolated checks.
 
+### Test presets: labels, JUnit, stress, ASan
+
+Configure presets write to `build/<presetName>`, so `cuda-release` builds in
+`build/cuda-release`, `ci` in `build/ci` and `cuda-asan` in `build/cuda-asan`.
+The `build/cuda` and `build/dml` folders are produced by the batch wrappers and
+are not touched by the presets.
+
+Tests carry labels (`unit`, `runtime`, `node`, `python`) and the `ci` presets
+write JUnit results:
+
+```powershell
+ctest --preset cuda-asan     # Release ASan run, JUnit build/cuda-asan/test-results.xml
+ctest --preset ci-stress     # same tests 20 times (until-fail), JUnit ...-stress.xml
+ctest --test-dir build/cuda -C Release -L unit
+```
+
+`AIMBOT_ASAN=ON` (preset `cuda-asan`) adds `/fsanitize=address` to the test
+executables only: `ai` and the CUDA sources are never instrumented. The test
+targets also get `/Z7` and a linked PDB, because `/ZI` and `/RTC1` are
+incompatible with ASan; use a Release configuration. MSVC supports ASan with
+the static CRT these targets pin (`/MT`), but the test processes still need
+`clang_rt.asan_dynamic-x86_64.dll`, so run `ctest` from a Visual Studio
+developer prompt. Instrumentation is roughly 7x slower here, so that build
+raises the timeouts of the worker-loop and offscreen-preview tests (180 s and
+300 s) instead of changing what they assert. `ASAN_SAVE_DUMPS` takes a file
+prefix (the runtime appends ` .<pid>.dmp`), never a directory; the preset
+points at `build/cuda-asan/asan-dumps/asan`, so create that folder before the
+run. The `ci-asan` preset keeps the DML ASan variant; it needs the DirectML
+NuGet packages and a DML OpenCV build and cannot configure offline.
+
+Gate policy: a plain `ctest` on a built tree is the inner loop. `cuda-asan`
+(about 6.7x slower) and `ci-stress` (20 repetitions, about 63 s) are pre-merge
+gates only, and both must run on an idle machine. A loaded host already produced
+one `node_graph_regressions` failure that did not reproduce in 55 runs under
+synthetic load, so timing-sensitive failures under load cannot be ruled out.
+
 ## 11. Troubleshooting
 
 | Problem | What to check |
