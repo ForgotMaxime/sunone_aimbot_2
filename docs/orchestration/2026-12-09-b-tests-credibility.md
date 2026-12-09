@@ -95,3 +95,44 @@ Sémantique du filtre et du JUnit validée hors dépôt avec un projet jetable
 `ctest --preset probe` → 3/3 passés, `test-results.xml` écrit, résumé par label
 affiché, et `environment` du testPreset bien propagé au processus de test
 (`ASAN_SAVE_DUMPS` lu côté test).
+
+## Tour de correction : cuda-asan réellement exécuté
+
+Le preset `ci-asan` reste en DML (packages absents, non configurable hors
+ligne). La variante exécutable est `cuda-asan` : `AIMBOT_USE_CUDA=ON`,
+`BUILD_TESTING=ON`, `AIMBOT_ASAN=ON`, `binaryDir` `build/cuda-asan`.
+
+- `AIMBOT_ASAN=ON` ajoute `/fsanitize=address` **uniquement** aux 8
+  exécutables de test, plus `/Z7` et un PDB lié. `ai` et les sources `.cu`
+  restent non instrumentés.
+- `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded` ne marche pas ici :
+  `cmake_minimum_required(3.24)` laisse CMP0141 en OLD, la variable est ignorée
+  et cl émet `warning C5072: ASan activé sans informations de débogage`.
+  D'où `/Z7` explicite sur les cibles de test.
+- Sous ASan, `node_editor_input_regressions` prend 48–51 s : son `TIMEOUT 30`
+  le tue. Le build ASan porte donc ses timeouts à 180 s (worker loop) et
+  300 s (preview) ; aucune assertion n'est modifiée.
+
+Mesures (machine au repos, même arbre source) :
+
+| run | commande | total ctest | résultat |
+|---|---|---|---|
+| ASan | `ctest --preset cuda-asan` | 81,61 s | 9/9, 0 rapport ASan, 0 dump |
+| normal | `ctest --test-dir build/cuda-release -C Release` | 12,21 s | 9/9, 0 marqueur ASan |
+
+Facteur ASan = 81,61 / 12,21 = **6,7x**. `build/cuda-release` a été configuré
+avec `-DBUILD_TESTING=ON` (le preset `cuda-release` garde `BUILD_TESTING=OFF`).
+
+Artefacts : ASan dans `b-tests/build/cuda-asan/Release`, normal dans
+`b-tests/build/cuda-release/Release`. Le `build/cuda` du dépôt principal est
+intact (aucune écriture de code, seulement les logs CTest de la vérification) :
+`ctest --test-dir .../sunone/build/cuda -C Release` → 9/9 en 9,51 s au repos.
+Un binaire normal lancé avec `PATH=C:\Windows\System32` passe (`exit 0`) et
+`dumpbin /DEPENDENTS` ne liste aucun `clang_rt.asan*` : la config normale
+n'exige pas le runtime ASan.
+
+Flake observé : le premier run sur `build/cuda` (principal) a échoué sur
+`node_graph_regressions` (« Unchanged point data retained a stale error preview
+after recovery ») alors qu'un build ninja tournait en parallèle ; relancé au
+repos, 9/9. Le test est sensible à la contention, pas à ce changement.
+

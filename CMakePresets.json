@@ -47,12 +47,24 @@
     {
       "name": "ci-asan",
       "displayName": "CI ASan (DML, no CUDA, MSVC /fsanitize=address)",
+      "description": "Requires the DirectML NuGet packages and a DML OpenCV build; not configurable offline. Prefer cuda-asan for a runnable ASan gate on this machine.",
       "inherits": "ci",
       "binaryDir": "${sourceDir}/build/ci-asan",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS": "/fsanitize=address",
-        "CMAKE_EXE_LINKER_FLAGS": "/fsanitize=address",
+        "AIMBOT_ASAN": "ON",
         "ASAN_SAVE_DUMPS": "${sourceDir}/build/ci-asan/asan-dumps"
+      }
+    },
+    {
+      "name": "cuda-asan",
+      "displayName": "CUDA ASan (test targets instrumented)",
+      "description": "CUDA backend with BUILD_TESTING=ON and AIMBOT_ASAN=ON: only the test executables get /fsanitize=address, ai and the .cu sources stay uninstrumented.",
+      "inherits": "base",
+      "cacheVariables": {
+        "AIMBOT_USE_CUDA": "ON",
+        "BUILD_TESTING": "ON",
+        "AIMBOT_ASAN": "ON",
+        "AIMBOT_USE_SCCACHE": "OFF"
       }
     }
   ],
@@ -75,6 +87,11 @@
     {
       "name": "ci-asan",
       "configurePreset": "ci-asan",
+      "configuration": "Release"
+    },
+    {
+      "name": "cuda-asan",
+      "configurePreset": "cuda-asan",
       "configuration": "Release"
     }
   ],
@@ -114,6 +131,49 @@
         "ASAN_SAVE_DUMPS": "${sourceDir}/build/ci-asan/asan-dumps/asan"
       },
       "execution": {
+        "noTestsAction": "error",
+        "timeout": 120
+      }
+    },
+    {
+      "name": "cuda-asan",
+      "configurePreset": "cuda-asan",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/cuda-asan/test-results.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
+      "environment": {
+        "ASAN_SAVE_DUMPS": "${sourceDir}/build/cuda-asan/asan-dumps/asan"
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "timeout": 120
+      }
+    },
+    {
+      "name": "ci-stress",
+      "configurePreset": "ci",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/ci/test-results-stress.xml"
+      },
+      "filter": {
+        "include": {
+          "label": "unit|runtime|node|python"
+        }
+      },
+      "execution": {
+        "repeat": {
+          "mode": "until-fail",
+          "count": 20
+        },
         "noTestsAction": "error",
         "timeout": 120
       }

@@ -30,6 +30,13 @@ option(AIMBOT_COPY_RUNTIME_DLLS "Copy required runtime DLLs next to ai.exe after
 option(AIMBOT_TRACY "Enable Tracy profiling (FetchContent wolfpld/tracy, OFF by default)" OFF)
 option(AIMBOT_ENABLE_AVX2 "Enable AVX2 fast path for NMS post-processing" ON)
 option(AIMBOT_USE_SCCACHE "Use sccache compiler launcher when available" OFF)
+option(AIMBOT_ASAN "Instrument the test executables with MSVC AddressSanitizer (/fsanitize=address), never ai or CUDA sources" OFF)
+
+if(AIMBOT_ASAN)
+    if(NOT MSVC)
+        message(FATAL_ERROR "AIMBOT_ASAN uses MSVC /fsanitize=address and requires the MSVC toolchain.")
+    endif()
+endif()
 
 if(AIMBOT_USE_SCCACHE)
     find_program(AIMBOT_SCCACHE_PROGRAM sccache)
@@ -773,6 +780,33 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME node_editor_input_regressions COMMAND node_editor_input_tests)
     set_tests_properties(node_editor_input_regressions PROPERTIES TIMEOUT 30)
+
+    # AddressSanitizer, test targets only: ai and the CUDA sources stay
+    # uninstrumented, which keeps the production binary identical and avoids
+    # instrumenting nvcc output. Debug info is required for readable ASan
+    # reports; /ZI (edit-and-continue) is incompatible, so use /Z7 and ask the
+    # linker for a PDB. Release carries no /RTC1 and Ninja does not link
+    # incrementally, the two other ASan-incompatible modes.
+    if(AIMBOT_ASAN)
+        foreach(_asan_target IN ITEMS
+                overlay_window_geometry_tests
+                input_runtime_tests
+                node_graph_tests
+                node_config_bridge_tests
+                postprocess_golden_tests
+                config_migrate_tests
+                vision_outputs_tests
+                node_editor_input_tests)
+            target_compile_options(${_asan_target} PRIVATE /fsanitize=address /Z7)
+            target_link_options(${_asan_target} PRIVATE /fsanitize=address /DEBUG)
+        endforeach()
+        # Instrumentation slows the worker loop and the offscreen preview well
+        # past their normal budgets (node_editor measured ~51 s under ASan vs
+        # under a second normally), so only the tests that already carry a
+        # TIMEOUT get a larger one in this build.
+        set_tests_properties(input_runtime_regressions PROPERTIES TIMEOUT 180)
+        set_tests_properties(node_editor_input_regressions PROPERTIES TIMEOUT 300)
+    endif()
 
     # Labels are the selection axis used by the `ci` test preset filter
     # (unit|runtime|node|python) and by `ctest -L <label>`. They describe what
