@@ -1,77 +1,89 @@
-# Audit d'obsolescence — 2026-12-14
+# Audit d'obsolescence et de modernisation — 2026-12-14
 
-But : lister ce qui est daté dans le dépôt, avec preuve locale, et **définir la preuve
-exigée avant tout changement**. Aucun composant n'est remplacé sur la foi d'une
-nouveauté : il faut un A/B mesuré sur cette machine.
+Synthèse de 5 veilles (stack GPU, vision/UI, détection, capture/input, archi C++)
+confrontées au dépôt réel. **Aucun composant n'est remplacé sans A/B mesuré ici.**
 
-Statut : inventaire **fait** (ci-dessous). Les colonnes « dernière stable » et
-« alternatives » sont alimentées par la veille en cours (5 axes), chaque entrée
-exigeant une source.
+Légende : **P** = prouvé ailleurs (source), **H** = hypothèse chez nous (non mesurée),
+**F** = fait vérifié localement.
 
-## 1. Inventaire vérifié (preuve locale)
+## 0. Le défaut le plus grave, trouvé et vérifié (F)
 
-| Composant | Version en place | Preuve |
+```
+CMAKE_CUDA_ARCHITECTURES = 75
+cuobjdump --list-elf build\cuda\Release\ai.exe → ai.1.sm_75.cubin   (seul ELF)
+OpenCV (modules/opencv)                      → CUDA_ARCH_BIN = 8.6
+GPU réel                                     → RTX 3060, CC 8.6
+```
+
+Le kernel maison (`cuda_preprocess.cu`) est compilé pour **Turing**. Sur la 3060 il est
+**JIT-compilé depuis le PTX au chargement**, au lieu d'exécuter du SASS natif 8.6.
+Correctif trivial (`-DCMAKE_CUDA_ARCHITECTURES=86`, ou `75;86` si on veut la
+portabilité). Vérification : `cuobjdump --list-elf` doit afficher `sm_86`.
+
+## 1. Inventaire (F = vérifié localement)
+
+| Composant | En place | Dernière stable | Verdict |
+|---|---|---|---|
+| CUDA Toolkit | 13.1.80 | 13.5 U1 | mineure ABI-compatible ; 13.1 **exposé** au bug de divergence imbriquée corrigé en 13.2 U2 |
+| TensorRT | 10.14.1.48 | 10.16.1 / 11.5 | 10.16 = réduction de risque ; 11.x = **migration** (weak typing supprimé) |
+| OpenCV | 4.13.0 | 4.14.0 / 5.1.0 | 4.14 sans casse ; 5.x = casse API + modules en contrib |
+| ImGui | 1.92.8 | 1.93.1 | gain cosmétique seulement ; `IMGUI_HAS_TEXTURES` **déjà présent** (F) |
+| MSVC | 14.44 | 14.52 | `expected`/`mdspan`/`print` **déjà** en 14.44 |
+| CMake | 4.4.4 | 4.5.1 | marginal |
+| Ninja | 1.12.1 | 1.13.2 | marginal |
+| Windows SDK | 26100 | 28000 | aucun besoin |
+| sccache | **absent** (F) | 0.21.0 | option `AIMBOT_USE_SCCACHE=ON` **décorative** |
+| Driver NVIDIA | 621.24 | R620+ | ne pas toucher sans rollback |
+
+## 2. Dette structurelle (F)
+
+| Élément | Preuve | Effet |
 |---|---|---|
-| CMake minimum | **3.24** | `CMakeLists.txt:1` |
-| CMake installé | 4.4.x | sortie de configure |
-| Standard C++ | **C++20** | `CMakeLists.txt:17-18` |
-| CUDA Toolkit | 13.1 | `nvcc` 13.1.80 (configure) |
-| TensorRT | 10.14.1.48 | `sunone_aimbot_2/modules/TensorRT-10.14.1.48/` |
-| OpenCV | **4.13.0** (build CUDA custom) | `modules/opencv/.../opencv2/core/version.hpp:8-11` |
-| ImGui | **1.92.8** (`IMGUI_VERSION_NUM 19280`) | `modules/imgui-1.92.8/imgui.h:32-33` |
-| ImGui textures dynamiques | **disponible** (`IMGUI_HAS_TEXTURES`) | `imgui.h:35` |
-| `CMAKE_CUDA_ARCHITECTURES` | **non défini** | grep `CMakeLists.txt` : 0 occurrence |
-| sccache | option présente, **OFF par défaut**, jamais exercée | `CMakeLists.txt:32,42-51` |
-| ASan | `AIMBOT_ASAN` (tests), mesure 6,7× | `CMakeLists.txt:33-37,790` |
-| Modèle détecteur | YOLOv11n ONNX 320 px | `models/fortnite11n.onnx` |
-| Tests | 9 cibles ctest, stress 20× mesuré | PR #7 |
+| `sunone_aimbot_2.sln` + `.vcxproj` | présents | deux systèmes de build, dérive |
+| `packages.config` | DirectML 1.15.4, ORT.DirectML 1.22.0, CppWinRT 2.0.240405.15, nlohmann.json 3.11.3 — `packages/` **absent** | backend DML non configurable hors ligne |
+| `Package.appxmanifest` | sans `Identity` | résidu UWP |
+| DLL binaires | `ghub_mouse.dll`, `rzctl.dll` | provenance non documentée |
+| `catch2` dans `vcpkg.json` | **0 utilisation** (`CATCH_`/`TEST_CASE` = 0) | dépendance morte |
+| OpenCV vendoré | **7 708 fichiers** source, 731 installés, DLL **245,7 Mo** | traverse chaque configure ; `WITH_CUDNN` + `OPENCV_DNN_CUDA` compilés et **jamais appelés** |
+| `deque<cv::Mat>` + mutex | `capture.cpp:349` `clone()` par frame | verrou + ~300 Ko/frame ; `LatestFrameRing` **non câblé** (0 référence) |
+| `std::map` + mutex | graphe de nœuds (~150 types) | contention potentielle |
 
-## 2. Dette structurelle constatée (preuve locale)
+## 3. Ce que la veille interdit d'instruire
 
-| Élément | Constat | Impact |
-|---|---|---|
-| **`sunone_aimbot_2.sln` + `sunone_aimbot_2.vcxproj`** | deux systèmes de build coexistent (CMake = la voie documentée) | confusion, dérive de configuration, faux positifs « ça compile chez moi » |
-| **`packages.config`** | NuGet épinglé : DirectML 1.15.4, OnnxRuntime.DirectML 1.22.0, CppWinRT 2.0.240405.15, nlohmann.json 3.11.3 ; le dossier `packages/` est **absent** | le backend DML ne se configure pas hors ligne ; versions possiblement datées |
-| **`Package.appxmanifest`** | présent, sans `Identity` détectée | résidu UWP probable |
-| **DLL binaires dans l'arbre** | `ghub_mouse.dll`, `rzctl.dll` | binaires non reproductibles, sans provenance documentée |
-| **`CMAKE_CUDA_ARCHITECTURES` absent** | nvcc compile les archs par défaut | temps de build et taille binaire non maîtrisés |
-| **`deque<cv::Mat>` + mutex** pour les frames | le ring SPSC existe en header mais n'est pas câblé | latence de file et copies |
-| **`std::map` + mutex** dans le graphe de nœuds (~150 types) | lookup par nœud à chaque évaluation | contention potentielle |
-| **`modules/` vendorés** (OpenCV sources, 4 399 fichiers) | traversés à chaque configure | temps de configure/build |
+- **FP8** sur 3060 : SM86 n'a pas de FP8 matériel (SM89+). Le flag `kFP8` (`nvinf.cpp:283-284`) est au mieux inutile.
+- **`EfficientNMS_TRT`** : déprécié depuis TRT 10.12 → `INMSLayer`. Et le NMS natif TRT 11 **casse les CUDA graphs** (+0,46 ms). On garde le NMS CPU + hook.
+- **Modules C++20/23 maintenant** : sccache les bypasse, header units non supportés par CMake, IntelliSense expérimental.
+- **`std::execution`** : aucune stdlib ne le livre ; SG14 le juge inadapté au low-latency.
+- **Coroutines dans le hot path** : 13,6× plus lent sur MSVC, 2 allocations/frame.
+- **`moodycamel` en 1p1c** : plus lent qu'un mutex non contendu.
+- **OpenCV 5.x**, **event bus/DI/plugins**, **build distribué à 59 TU**, **migration Catch2/GTest**, **migration Conan complète**, **remplacement de `cv::cuda::resize`/`cvtColor` par NPP** (NPP ne sait pas abandonner l'alpha en 3 canaux).
+- **TSan/UBSan** : n'existent pas sous MSVC — ne jamais promettre de détection de data races sur Windows.
+- **Tout driver/filtre/service noyau** (incident USBPcap).
 
-## 3. Règle de preuve (appliquée sans exception)
+## 4. Les 6 instruires, classées par (valeur × confiance) / coût
 
-Pour **chaque** changement proposé, le rapport doit contenir :
+| # | Changement | Gain attendu | Preuve obligatoire | Coût |
+|---|---|---|---|---|
+| 1 | **`CMAKE_CUDA_ARCHITECTURES=86`** | SASS natif au lieu de JIT PTX ; first-load et p50/p99 | `cuobjdump --list-elf` = `sm_86` + `--bench-e2e` 3 runs + golden NMS | **S** |
+| 2 | **Installer sccache 0.21 et le vérifier** | temps de build (hit rate externe 58-99 %) | 3 builds propres chronométrés, `--show-stats`, binaire identique | **S** |
+| 3 | **Maigrir OpenCV** (`WITH_CUDNN=OFF`, `OPENCV_DNN_CUDA=OFF`, `BUILD_LIST` réduit) | DLL < 245,7 Mo, build plus court, moins de surface | octets DLL + durée de build + ctest 9/9 + 500 frames golden | **M** |
+| 4 | **Porte de latence locale** | sans elle aucun autre gain n'est prouvable | script percentile/bootstrap, P99, CoV < 3 %, marge 5 % + 2 ms | **S** |
+| 5 | **Câbler `LatestFrameRing`, supprimer `clone()`** | −0,1 à −1 ms P99, −300 Ko/frame | `--bench-e2e` P50/P95/P99, 3 runs, A/B flag | **M** |
+| 6 | **CUDA 13.5 U1** | correctness (bug divergence depuis 12.8) | golden + compute-sanitizer + p50/p99 non dégradés | **M** |
 
-1. **La mesure avant** : la commande exacte, 2 runs concordants, P50/P95.
-2. **La mesure après** : mêmes conditions, même machine, même charge.
-3. **Le delta** et son intervalle (2 runs minimum ; 3 si la dispersion dépasse 5 %).
-4. **Le coût** : temps de build, taille binaire, dépendances ajoutées, risque de régression.
-5. **Le rollback** : comment revenir en une commande.
+Deuxième vague : TRT 10.16.1 (réduction de risque), OpenCV 4.14 (sans casse), ImGui 1.93.1 (si diff visuel statique propre), C++23 ciblé (`expected`/`print`, **aucun gain runtime promis**).
 
-Sans les points 1-3, un changement est refusé, même s'il est « la norme 2026 ».
+## 5. Côté modèle (veille détection)
 
-## 4. Familles de changements et ce qui les prouve
+- Changer de famille ne gagne **pas** sur petit objet (max +1,4 pt AP_small) ; toutes les familles ont convergé à AP_S/AP_L ≈ 0,51-0,52.
+- Leviers réels : **résolution**, **assignation (STAL/NWD)**, **tête P2**, **copy-paste** (+1,2 pt AP_small), **pré-entraînement synthétique** (+0,26 mAP en domaine jeu).
+- En domaine jeu, les **augmentations standard dégradent** et les poids COCO sont **moins bons** qu'un pré-entraînement synthétique maison.
+- Métrique : AP par **bucket en pixels natifs** (<8, 8-16, 16-32, >32) + **rappel à conf 0,4**. Le COCO « small » ne veut rien dire après letterbox 320.
+- À ne pas instruire : YOLO27 (poids non publiés), YOLOv14 (bench synthétique maison), YOLOE (open-vocab inférieur), « NMS-free donc plus rapide ».
 
-| Famille | Ce qui prouverait le gain |
-|---|---|
-| Upgrade CUDA / TensorRT | temps de build (chrono, 2 runs) + P50/P95 inference `--bench-e2e` + mAP identique ou meilleur |
-| Upgrade OpenCV | temps de configure/build + P50/P95 des étages preprocess + identité des sorties (golden) |
-| Upgrade ImGui | frame time overlay (Tracy ou mesure interne), 2 runs, et non-régression visuelle |
-| Modèle de détection | **mAP-small sur dataset jeu** (jamais COCO seul) + P50/P95 inference sur 3060 |
-| Capture (format/interop) | `frame_age` P50/P95 (déjà instrumenté) + coût CPU/GPU par frame |
-| Concurrence (ring, pools) | P99 de latence et jitter, 2 runs, sous charge simulée |
-| Build (archs, sccache, presets) | temps de build 2 runs + taille binaire + reproductibilité |
-| Suppression (sln, appxmanifest, DLL) | build CMake toujours vert + 9/9 ctest, aucune référence résiduelle (grep) |
+## 6. Côté capture (veille)
 
-## 5. Ce qui est exclu d'office
-
-- Tout driver, filtre ou service noyau (incident USBPcap 2026-12-08).
-- Toute dépendance qui exige un runtime Python/PyTorch en production (décision T4c).
-- Tout composant qui échoue au test de preuve du §3.
-
-## 6. Prochaine étape
-
-Attendre les 5 veilles, remplir les colonnes « dernière stable » / « alternatives » avec
-sources, puis ne garder que les candidats dont le protocole de preuve est réaliste **ici**
-(RTX 3060, 9 cibles ctest, pas de dataset jeu labellisé pour l'instant).
+- `DuplicateOutput1` avec liste de formats explicite : supprime une conversion plein écran, stabilise le format. Le moins risqué du lot.
+- Interop : la doc CUDA 2026 recommande mémoire externe + `D3D11_FENCE` au lieu de `Map/Unmap` stream 0. Gain = stalls CPU sous charge.
+- Vrai zéro-copy vers TRT : `ID3D11Buffer` (pas texture) mappé comme device pointer ; texture ne donne qu'une `cudaArray` et TRT exige du linéaire.
+- 24H2 : DDA dépendrait du MPO (faux updates), corrigé KB5046617 — à surveiller.
