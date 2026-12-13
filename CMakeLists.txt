@@ -347,6 +347,16 @@ if(AIMBOT_USE_CUDA)
     if(NOT CUDA_NVCC_FLAGS MATCHES "(^| )--allow-unsupported-compiler($| )")
         set(CUDA_NVCC_FLAGS "${CUDA_NVCC_FLAGS} --allow-unsupported-compiler")
     endif()
+    # Native SASS for the deployment GPU family. Compiled 2026-12-14, the tree
+    # carried CMake's default (75 = Turing) while the target GPU is an RTX 3060
+    # (CC 8.6), so the device code only ran through PTX JIT at load time.
+    # 86 alone is the project default (Ampere consumer). For a binary that must
+    # also run on Turing, configure with -DAIMBOT_CUDA_ARCHITECTURES="75;86":
+    # one extra nvcc pass over cuda_preprocess.cu and a larger cubin section.
+    set(AIMBOT_CUDA_ARCHITECTURES "86" CACHE STRING
+        "CUDA architectures compiled for ai.exe (SASS, e.g. 86 or 75;86)")
+    set(CMAKE_CUDA_ARCHITECTURES "${AIMBOT_CUDA_ARCHITECTURES}" CACHE STRING
+        "CUDA architectures, derived from AIMBOT_CUDA_ARCHITECTURES" FORCE)
     enable_language(CUDA)
     list(APPEND AIMBOT_SOURCES
         "${SRC_DIR}/depth/depth_anything_trt.cpp"

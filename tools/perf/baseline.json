@@ -1,0 +1,60 @@
+﻿{
+    "schema":  1,
+    "captured_utc":  "2026-12-13T23:38:46Z",
+    "machine":  {
+                    "gpu":  "NVIDIA GeForce RTX 3060, 8.6",
+                    "host_load":  "21,0%",
+                    "note":  "Local gate only: no hosted CI, no GPU runner. Recapture on an idle machine."
+                },
+    "bench":  {
+                  "exe":  "C:\\Users\\humax\\Desktop\\sunone\\build\\cuda\\Release\\ai.exe",
+                  "runs":  1000,
+                  "warmup":  200,
+                  "repetitions":  3,
+                  "bench_args":  "--benchmark-providers --bench-e2e"
+              },
+    "gate_metric":  "total",
+    "tolerance":  {
+                      "relative":  0.05,
+                      "absolute_ms":  2,
+                      "max_cov":  0.1
+                  },
+    "metrics":  {
+                    "total":  {
+                                  "p50":  4.23,
+                                  "p95":  5.907,
+                                  "p99":  6.766,
+                                  "cov_p99":  0.0268
+                              },
+                    "preprocess":  {
+                                       "p50":  2.782,
+                                       "p95":  4.209,
+                                       "p99":  4.884,
+                                       "cov_p99":  0.0312
+                                   },
+                    "acquire":  {
+                                    "p50":  0.045,
+                                    "p95":  0.092,
+                                    "p99":  0.174,
+                                    "cov_p99":  0.2242
+                                },
+                    "postprocess":  {
+                                        "p50":  0.039,
+                                        "p95":  0.071,
+                                        "p99":  0.096,
+                                        "cov_p99":  0.0559
+                                    },
+                    "inference":  {
+                                      "p50":  1.302,
+                                      "p95":  1.641,
+                                      "p99":  1.941,
+                                      "cov_p99":  0.0308
+                                  },
+                    "send_input":  {
+                                       "p50":  0,
+                                       "p95":  0.001,
+                                       "p99":  0.001,
+                                       "cov_p99":  0
+                                   }
+                }
+}

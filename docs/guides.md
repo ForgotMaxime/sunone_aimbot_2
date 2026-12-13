@@ -15,6 +15,7 @@
 | [TensorRT export](guides/trt-export.md) | Static 320 FP16, CUDA-graphs, letterbox, tracker |
 | [Troubleshooting](guides/troubleshooting.md) | Diagnostic checklist |
 | [Build workflow](guides/build-workflow.md) | Setup and local rebuilds |
+| [Latency gate](guides/latency-gate.md) | Local P99 gate against a versioned baseline |
 
 References: [Configuration](config.md) · [Build from source](build.md).
 
