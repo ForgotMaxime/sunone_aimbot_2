@@ -1,0 +1,74 @@
+{
+  "buckets": {
+    "16-32": {
+      "ap5095": 1.0,
+      "det": 2,
+      "gt": 1,
+      "recall": 1.0,
+      "recall_hits": 1,
+      "recall_total": 1,
+      "tp": 1
+    },
+    "8-16": {
+      "ap5095": 1.0,
+      "det": 3,
+      "gt": 2,
+      "recall": 1.0,
+      "recall_hits": 2,
+      "recall_total": 2,
+      "tp": 2
+    },
+    "<8": {
+      "ap5095": 1.0,
+      "det": 4,
+      "gt": 2,
+      "recall": 1.0,
+      "recall_hits": 2,
+      "recall_total": 2,
+      "tp": 2
+    },
+    ">32": {
+      "ap5095": 0.0,
+      "det": 0,
+      "gt": 1,
+      "recall": 0.0,
+      "recall_hits": 0,
+      "recall_total": 1,
+      "tp": 0
+    }
+  },
+  "classes": [
+    0
+  ],
+  "config": {
+    "buckets": [
+      "<8",
+      "8-16",
+      "16-32",
+      ">32"
+    ],
+    "conf_threshold": 0.4,
+    "iou_thresholds": [
+      0.5,
+      0.55,
+      0.6,
+      0.65,
+      0.7,
+      0.75,
+      0.8,
+      0.8500000000000001,
+      0.9,
+      0.95
+    ],
+    "matching": "greedy one-to-one by confidence, IoU>=threshold, per class",
+    "size_metric": "sqrt(width*height) in native pixels"
+  },
+  "global": {
+    "ap5095": 0.8333333333333334,
+    "det": 9,
+    "gt": 6,
+    "recall": 0.8333333333333334,
+    "recall_hits": 5,
+    "recall_total": 6
+  }
+}
