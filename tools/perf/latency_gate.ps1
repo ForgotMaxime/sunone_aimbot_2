@@ -51,6 +51,12 @@
 .PARAMETER AllowBusy
     Measure even when the host looks loaded (the CoV rule still applies).
 
+.PARAMETER MaxCpuPercent
+    CPU ceiling for a conforming environment. Default 15. Raising it is allowed
+    but the run is then marked NON_CONFORMING and the value is stored in the
+    baseline: a run above the default can be measured, it cannot prove a fine
+    gain.
+
 .PARAMETER SkipPrewarm
     Skip the discarded first process (cold DLL mapping / GPU clock ramp).
 
@@ -70,6 +76,8 @@ param(
     [switch]$UpdateBaseline,
     [switch]$ForceBaseline,
     [switch]$AllowBusy,
+    [ValidateRange(1, 100)]
+    [int]$MaxCpuPercent = 15,
     [switch]$SkipPrewarm
 )
 
@@ -214,14 +222,17 @@ $environment = Get-EnvironmentState
 $cpuText = if ($null -eq $environment.Cpu) { "unknown" } else { ("{0:N1}%" -f $environment.Cpu) }
 $compilerText = if ($environment.Compilers.Count -eq 0) { "none" } else { ($environment.Compilers -join ",") }
 $vmText = if ($environment.Vms.Count -eq 0) { "none" } else { ($environment.Vms -join ",") }
-Write-Host "[gate] environment : cpu=$cpuText free_ram_gb=$($environment.FreeGb) compilers=$compilerText vms=$vmText"
+Write-Host "[gate] environment : cpu=$cpuText max_cpu=$MaxCpuPercent% free_ram_gb=$($environment.FreeGb) compilers=$compilerText vms=$vmText"
 
 $environmentNotIdle = ($environment.Compilers.Count -gt 0) -or
-    (($null -ne $environment.Cpu) -and ($environment.Cpu -gt 15))
+    (($null -ne $environment.Cpu) -and ($environment.Cpu -gt $MaxCpuPercent))
+if ($MaxCpuPercent -gt 15) {
+    Write-Host ("[gate] NON_CONFORMING: max_cpu={0} (default 15); the figures below can be recorded but cannot prove a fine gain" -f $MaxCpuPercent) -ForegroundColor Yellow
+}
 if ($environmentNotIdle -and (-not $AllowBusy)) {
-    Write-Host ((("[gate] VERDICT: ENVIRONMENT_NOT_IDLE - cpu={0} compilers={1} vms={2}; nothing was measured " +
-        "(stop the build/VM/IDE or pass -AllowBusy to record an overridden run)") -f `
-        $cpuText, $compilerText, $vmText)) -ForegroundColor Yellow
+    Write-Host ((("[gate] VERDICT: ENVIRONMENT_NOT_IDLE - cpu={0} max_cpu={1}% compilers={2} vms={3}; nothing was measured " +
+        "(stop the build/VM/IDE, raise -MaxCpuPercent knowingly, or pass -AllowBusy to record an overridden run)") -f `
+        $cpuText, $MaxCpuPercent, $compilerText, $vmText)) -ForegroundColor Yellow
     exit 4
 }
 if ($environmentNotIdle) {
@@ -334,8 +345,8 @@ if ($UpdateBaseline -and ($null -ne $quietBest)) { $best = $quietBest; $samples 
 $metricP99 = $best.P99
 
 Write-Host ""
-Write-Host ("environment at measurement: cpu={0} free_ram_gb={1} compilers={2} vms={3}" -f `
-    $cpuText, $environment.FreeGb, $compilerText, $vmText)
+Write-Host ("environment at measurement: cpu={0} max_cpu={1}% free_ram_gb={2} compilers={3} vms={4}" -f `
+    $cpuText, $MaxCpuPercent, $environment.FreeGb, $compilerText, $vmText)
 Write-Host ("measured (ms, attempt {0}, {1} repetitions of {2} runs)" -f $best.Attempt, $Repetitions, $Runs)
 Write-Host ("{0,-12} {1,9} {2,9} {3,9} {4,9} {5,9} {6,9}" -f "stage", "p50 med", "p95 med", "p99 med", "p99 min", "p99 max", "p99 CoV")
 foreach ($stage in $stages) {
@@ -390,12 +401,14 @@ if ($UpdateBaseline) {
         schema       = 1
         captured_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         machine      = [ordered]@{
-            gpu         = "$gpu".Trim()
-            cpu         = $cpuText
-            free_ram_gb = $environment.FreeGb
-            compilers   = $compilerText
-            vms         = $vmText
-            note        = "Local gate only: no hosted CI, no GPU runner. Recapture on an idle machine."
+            gpu             = "$gpu".Trim()
+            cpu             = $cpuText
+            free_ram_gb     = $environment.FreeGb
+            compilers       = $compilerText
+            vms             = $vmText
+            max_cpu_percent = $MaxCpuPercent
+            conforming      = ($MaxCpuPercent -le 15)
+            note            = "Local gate only: no hosted CI, no GPU runner. Recapture on an idle machine."
         }
         bench        = [ordered]@{
             exe         = $Exe

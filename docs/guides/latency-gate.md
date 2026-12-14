@@ -18,14 +18,39 @@ RAM libre, processus compilateurs (`cl`, `ninja`, `msbuild`, `cmake`, `nvcc`,
 | P99 au-dessus du plafond | `FAIL` | 1 |
 | binaire absent / bench KO / baseline absente | erreur | 2 |
 
-La présence d'une VM est **affichée** (`vms=`) mais ne bloque pas à elle seule :
-c'est le CPU qu'elle consomme qui décide. L'état mesuré est imprimé juste
-au-dessus des chiffres, pas en note de bas de page :
+L'état est imprimé **juste au-dessus des chiffres**, pas en note de bas de page :
 
 ```
-[gate] environment : cpu=4,3% free_ram_gb=7.98 compilers=none vms=VBoxHeadless
-environment at measurement: cpu=4,3% free_ram_gb=7.98 compilers=none vms=VBoxHeadless
+[gate] environment : cpu=4,3% max_cpu=15% free_ram_gb=7.98 compilers=none vms=VBoxHeadless
+environment at measurement: cpu=4,3% max_cpu=15% free_ram_gb=7.98 compilers=none vms=VBoxHeadless
 ```
+
+### Ce que la porte sait détecter — et ce qu'elle ne sait pas
+
+Elle détecte les **compilateurs connus** (`cl`, `ninja`, `msbuild`, `cmake`,
+`nvcc`, `link`, `clang`, `clang-cl`), les **VM** connues et la **charge CPU**
+globale. Elle **ne détecte pas** un chargeur au nom inconnu (un script, un jeu,
+un encodeur, un worker applicatif quelconque) : seul le CPU le couvre
+partiellement, et seulement s'il dépasse le seuil au moment de l'échantillon.
+
+Conséquence honnête : **un PASS ne prouve pas que la machine était parfaitement
+au repos**, il prouve qu'aucun signe connu n'était présent et que le CPU
+échantillonné restait sous le seuil. Pour une preuve fine, il faut en plus un
+CoV bas et, idéalement, une machine dédiée.
+
+### Seuil CPU réglable
+
+`-MaxCpuPercent` (défaut **15**) est le plafond de conformité. Le relever est
+permis — l'IDE seul dépasse parfois 15 % sur ce poste — mais un tel run est
+marqué :
+
+```
+[gate] NON_CONFORMING: max_cpu=35 (default 15); the figures below can be recorded but cannot prove a fine gain
+```
+
+et la baseline enregistre `max_cpu_percent` + `conforming`. Un run hors seuil
+reste mesurable pour constater un gros écart, jamais pour prouver un gain fin.
+Le défaut ne doit pas être baissé pour faire passer des runs.
 
 `-AllowBusy` force la mesure malgré un environnement non conforme ; le script
 écrit alors `ENVIRONMENT_OVERRIDDEN` et les chiffres sont « enregistrés, pas un
