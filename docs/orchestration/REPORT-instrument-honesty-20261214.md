@@ -75,6 +75,34 @@ externe (photodiode, caméra 1000 fps) et ne sont pas mesurés ici.
 Le stub du banc `--bench-e2e` n'a **pas** été remplacé : le banc reste sans
 effet de bord, la mesure est un outil séparé et explicite.
 
+## Ajustements après revue (2026-12-14)
+
+1. **`-MaxCpuPercent` (défaut 15).** Le seuil est réglable ; le relever est
+   permis mais marqué :
+   `[gate] NON_CONFORMING: max_cpu=35 (default 15); the figures below can be recorded but cannot prove a fine gain`,
+   et la baseline enregistre `max_cpu_percent` + `conforming`. Vérifié dans les
+   deux sens : `-MaxCpuPercent 1` refuse (exit 4, `max_cpu=1%`), `-MaxCpuPercent 35`
+   affiche l'avertissement et mesure.
+2. **Limite de détection documentée** dans `docs/guides/latency-gate.md` : la
+   porte voit les compilateurs connus, les VM et le CPU, pas un chargeur au nom
+   inconnu. Un PASS prouve l'absence de signe connu, pas un repos parfait.
+
+### Nouvelle baseline (machine calme, recapturée)
+
+```
+environment at measurement: cpu=3,0% max_cpu=15% free_ram_gb=7,81 compilers=none vms=VBoxHeadless
+total            2,200     2,489     2,791     2,676     2,820      2,8%
+preprocess       0,939     1,222     1,526     1,408     1,544      4,9%
+inference        1,223     1,235     1,251     1,246     1,292      2,0%
+postprocess       0,022     0,026     0,030     0,029     0,030      1,9%
+acquire           0,016     0,030     0,033     0,033     0,036      5,1%
+```
+
+`total_p99` passe de **6,766 ms** (capture sur hôte chargé) à **2,791 ms**
+(CoV 2,8 %) : l'ancienne référence était 2,4× trop haute, ce qui rendait la
+porte complaisante. Plafond effectif désormais `max(2,791×1,05 ; 2,791+2) =
+4,791 ms`.
+
 ## Non fait
 
 - Pas de mesure de bout en bout souris→jeu : hors de portée sans matériel de
