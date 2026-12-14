@@ -39,6 +39,12 @@ nvcc est bien caché : `Cache hits (CUDA) 1`, `(CUDA (Device code)) 1`,
 `(PTX) 1`, `(CUBIN) 1` par build chaud. `Non-cacheable compilations 1` par
 build (une étape, constante).
 
+**Le chiffre à citer est le ratio froid → chaud : 143,8 s → 3,1 s (99,1 % de
+hits, nvcc/CUBIN/PTX inclus, binaire identique au désassemblage).** Les temps
+absolus (122-170 s sans launcher, 143,8 s à froid avec) sont au niveau du bruit
+et ont été pris à parallélisme non plafonné : ils ne se comparent pas à un
+build `-j 6` et ne servent pas d'argument. Le ratio, lui, est robuste.
+
 ### Identité du binaire et PDB
 
 - `ai.exe` = 3 316 224 octets dans les 6 builds.
@@ -122,6 +128,50 @@ reconstruit après ce retrait (16,7 s, exit 0) et `ctest` 9/9.
 3. `last_detections = 0` dans les deux cas : la frame du banc est synthétique
    et ne produit aucune boîte. **Les boîtes ne sont donc pas comparées** — voir
    « Non fait ».
+
+## TASK 5 — slim reproductible par le script
+
+`tools/build_opencv_cuda.ps1` porte maintenant le profil slim, plus un artefact
+local :
+
+| Paramètre | Défaut | Effet |
+|---|---|---|
+| (aucun) | slim | `WITH_CUDNN=OFF`, `OPENCV_DNN_CUDA=OFF`, `BUILD_LIST=core,imgproc,imgcodecs,videoio,cudaarithm,cudaimgproc,cudawarping` (CMake ajoute `highgui`, `cudev`) |
+| `-FullOpenCv` | — | tous les modules, cuDNN activé (comportement précédent) |
+| `-FullOpenCv -DisableCuDNN` | — | tous les modules sans cuDNN (utile ici : le SDK cuDNN n'est pas installé) |
+| `-MaxCpuCount` | **6** | plafonne Ninja ; 16 threads laissaient ~3 Go libres, `-j 6` reste au-dessus de 8 Go |
+| `-BuildList` | liste slim | liste explicite si besoin |
+
+`tools/build_cuda.ps1` (donc `build_cuda.bat`) expose `-OpenCvFull` pour revenir
+au profil complet sans appeler le script à la main.
+
+Preuve par `-DryRun` (aucune compilation) :
+
+```
+Profile: slim (cuDNN off, DNN-CUDA off, BUILD_LIST='core,imgproc,imgcodecs,videoio,cudaarithm,cudaimgproc,cudawarping')
+cmake ... -DBUILD_LIST=highgui,cudev,core,imgproc,imgcodecs,videoio,cudaarithm,cudaimgproc,cudawarping ... -DWITH_CUDNN=OFF -DOPENCV_DNN_CUDA=OFF
+cmake --build ... --parallel 6
+```
+
+et pour `-FullOpenCv -DisableCuDNN` : `Profile: FULL OpenCV (cuDNN off, every
+module)`, aucun `-DBUILD_LIST`, `-DWITH_CUDNN=OFF -DOPENCV_DNN_CUDA=OFF`.
+
+Vérification réelle (un seul build, `-j 6`, aucune autre compilation) :
+
+| Mesure | Valeur |
+|---|---|
+| Commande | `tools/build_opencv_cuda.ps1 -CudaArchBin 8.6 -SkipDownload` + chemins de sortie `build/ocv-default-check` |
+| Profil loggé | `Profile: slim (cuDNN off, DNN-CUDA off, BUILD_LIST='core,imgproc,imgcodecs,videoio,cudaarithm,cudaimgproc,cudawarping')` |
+| Cache CMake | `BUILD_LIST=highgui,cudev,core,imgproc,imgcodecs,videoio,cudaarithm,cudaimgproc,cudawarping`, `WITH_CUDNN=OFF`, `OPENCV_DNN_CUDA=OFF` |
+| Parallélisme | `--parallel 6` |
+| Durée | **370 s** (configure 35 s + build 335 s) |
+| RAM libre | 15,07 Go avant, **6,32 Go** pendant |
+| DLL produite | **113 814 016 o** (identique au build de campagne) |
+
+Le défaut du script produit donc bien le slim, à la bonne taille, avec le
+plafond mémoire. Le profil `-FullOpenCv` n'a été validé qu'en `-DryRun` : le SDK
+cuDNN n'est pas installé sur cette machine, et `-FullOpenCv` seul échoue
+proprement avec « cuDNN header was not found… Use -CudnnRoot or -DisableCuDNN ».
 
 ## Régime de build et charge machine (consigne du 2026-12-14)
 

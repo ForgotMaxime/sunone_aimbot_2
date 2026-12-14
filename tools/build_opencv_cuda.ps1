@@ -23,13 +23,35 @@ param(
     [switch]$NoInstall,
     [string]$BuildList = "",
     [ValidateRange(0, 256)]
-    [int]$MaxCpuCount = 0,
+    [int]$MaxCpuCount = 6,
+    [switch]$FullOpenCv,
     [switch]$CleanBuild,
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# Default build (2026-12-14 campaign): the slim profile ai.exe actually needs.
+# -FullOpenCv restores the previous behaviour (cuDNN, DNN-CUDA, every module).
+if ($FullOpenCv) {
+    # Default for the full profile is cuDNN on, but an explicit -DisableCuDNN
+    # wins: on machines without the cuDNN SDK that is the only full build
+    # possible (every module, no cuDNN).
+    if (-not $PSBoundParameters.ContainsKey("DisableCuDNN")) {
+        $DisableCuDNN = $false
+    }
+    if (-not [string]::IsNullOrWhiteSpace($BuildList)) {
+        Write-Warning "[opencv-cuda] -FullOpenCv ignores -BuildList; configuring every module"
+        $BuildList = ""
+    }
+}
+else {
+    $DisableCuDNN = $true
+    if ([string]::IsNullOrWhiteSpace($BuildList)) {
+        $BuildList = "core,imgproc,imgcodecs,videoio,cudaarithm,cudaimgproc,cudawarping"
+    }
+}
 
 function Write-Step {
     param([string]$Message)
@@ -329,6 +351,13 @@ try {
     Write-Step "Install prefix: $InstallPrefix"
     Write-Step "CMake generator: $Generator"
     Write-Step "Build parallel args: $($parallelArgs -join ' ')"
+    if ($FullOpenCv) {
+        $cudnnState = if ($DisableCuDNN) { "cuDNN off" } else { "cuDNN on" }
+        Write-Step "Profile: FULL OpenCV ($cudnnState, every module)"
+    }
+    else {
+        Write-Step "Profile: slim (cuDNN off, DNN-CUDA off, BUILD_LIST='$BuildList')"
+    }
 
     New-DirectoryIfMissing $OpenCvModulesDir
     Initialize-OpenCvRepo -TargetDir $OpenCvSourceDir -RemoteUrl "https://github.com/opencv/opencv.git" -Branch $OpenCvVersion

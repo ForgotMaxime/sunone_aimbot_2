@@ -62,6 +62,30 @@ Non-interactive examples:
 .\build_cuda.bat -NonInteractive -OpenCvAlreadyBuilt $false -DownloadOrUpdateNeeded $true -OpenBrowserForDownloads
 ```
 
+### OpenCV build profile: slim by default
+
+`tools/build_opencv_cuda.ps1` (used by `build_cuda.bat`) now builds the slim
+profile ai.exe actually needs. Measured 2026-12-14:
+
+| | Module list | `opencv_world4130.dll` |
+|---|---|---|
+| slim (default) | core, imgproc, imgcodecs, videoio, cudaarithm, cudaimgproc, cudawarping (+ highgui, cudev added by CMake) | **113 814 016 o** |
+| full (`-FullOpenCv`) | every module, cuDNN on | 245 663 232 o (previous install) |
+
+- `WITH_CUDNN=OFF` and `OPENCV_DNN_CUDA=OFF` are the default now: nothing in
+  the app calls `cv::dnn`, the cuDNN/DNN-CUDA code was dead weight.
+- `-FullOpenCv` restores the previous configure (all modules, cuDNN on). On a
+  machine without the cuDNN SDK use `-FullOpenCv -DisableCuDNN`: every module,
+  no cuDNN.
+- `-MaxCpuCount` defaults to **6**. The OpenCV build is the memory-hungry one:
+  at 16 logical cores it left ~3 GB free on this 32 GB machine, at `-j 6` it
+  stayed above 8 GB. A slower build that does not swap is a build that
+  finishes. Measured: 357 s at `-j 6` versus 277 s unthrottled.
+- Build the slim profile once after changing the module list
+  (`-CleanBuild` if the module list changed); a plain run installs into the
+  standard CUDA prefix (`sunone_aimbot_2\modules\opencv\build\cuda\install`),
+  replacing the previous install there.
+
 Useful CUDA options:
 
 ```powershell

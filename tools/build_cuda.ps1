@@ -15,6 +15,7 @@ param(
     [ValidateRange(0, 256)]
     [int]$OpenCvMaxCpuCount = 0,
     [switch]$OpenCvCleanBuild,
+    [switch]$OpenCvFull,
     [switch]$NonInteractive,
     [switch]$DryRun,
     [string]$Preset = "",
@@ -151,9 +152,9 @@ try {
             "-NinjaPath", $ninja,
             "-Configuration", $Configuration,
             "-CudaPath", $resolution.CudaRoot,
-            "-CudaArchBin", $resolution.CudaArchBin,
-            "-DisableCuDNN"
+            "-CudaArchBin", $resolution.CudaArchBin
         )
+        if ($OpenCvFull) { $opencvArgs += "-FullOpenCv" } else { $opencvArgs += "-DisableCuDNN" }
         if (-not [string]::IsNullOrWhiteSpace($effectiveOpenCvBuildList)) {
             $opencvArgs += @("-BuildList", $effectiveOpenCvBuildList)
         }
