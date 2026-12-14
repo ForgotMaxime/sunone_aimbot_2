@@ -84,6 +84,7 @@ Deuxième vague : TRT 10.16.1 (réduction de risque), OpenCV 4.14 (sans casse), 
 ## 6. Côté capture (veille)
 
 - `DuplicateOutput1` avec liste de formats explicite : supprime une conversion plein écran, stabilise le format. Le moins risqué du lot.
+  **Corrigé le 2026-12-14 après mesure** (3 sessions de 60 s + sonde, branche `perf/duplication-format`) : sur cette machine le bureau est déjà en `B8G8R8A8_UNORM` 8 bits SDR (`ModeDesc.Format=87`, `color_space=0`, `bits_per_color=8`, `hdr10=no`, texture acquise `B8G8R8A8_UNORM`), donc DuplicateOutput1 n'aurait **aucune conversion à supprimer** ; et l'appel échoue de toute façon en `DXGI_ERROR_UNSUPPORTED` (0x887A0004) même avec la seule liste `{B8G8R8A8_UNORM}`, alors que `DuplicateOutput` réussit. Gain nul ici : non instruit.
 - Interop : la doc CUDA 2026 recommande mémoire externe + `D3D11_FENCE` au lieu de `Map/Unmap` stream 0. Gain = stalls CPU sous charge.
 - Vrai zéro-copy vers TRT : `ID3D11Buffer` (pas texture) mappé comme device pointer ; texture ne donne qu'une `cudaArray` et TRT exige du linéaire.
 - 24H2 : DDA dépendrait du MPO (faux updates), corrigé KB5046617 — à surveiller.

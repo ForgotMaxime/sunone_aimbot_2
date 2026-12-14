@@ -23,6 +23,9 @@
 #include "sunone_aimbot_2.h"
 #include "other_tools.h"
 
+#include <dxgi1_5.h>
+#include <dxgi1_6.h>
+
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 
@@ -55,6 +58,83 @@ inline void SafeRelease(T** ppInterface)
     {
         (*ppInterface)->Release();
         *ppInterface = nullptr;
+    }
+}
+
+// Desktop-format measurement (2026-12-14 campaign). DuplicateOutput always
+// hands back B8G8R8A8_UNORM and converts internally when the desktop runs in
+// another format; DuplicateOutput1 returns the native one. Before touching the
+// capture path we log what this machine actually runs.
+const char* DxgiFormatName(DXGI_FORMAT format)
+{
+    switch (format)
+    {
+    case DXGI_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return "B8G8R8A8_UNORM_SRGB";
+    case DXGI_FORMAT_R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
+    case DXGI_FORMAT_R10G10B10A2_UNORM: return "R10G10B10A2_UNORM";
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
+    case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM: return "R10G10B10_XR_BIAS_A2_UNORM";
+    default: return "other";
+    }
+}
+
+void LogDuplicationFormatProbe(IDXGIOutput* output, const DXGI_OUTDUPL_DESC& desc)
+{
+    static std::once_flag once;
+    std::call_once(once, [output, &desc]() {
+        std::cout << "[DDA-format] mode_format=" << DxgiFormatName(desc.ModeDesc.Format)
+            << "(" << static_cast<int>(desc.ModeDesc.Format) << ")"
+            << " mode=" << desc.ModeDesc.Width << "x" << desc.ModeDesc.Height
+            << "@" << desc.ModeDesc.RefreshRate.Numerator << "/" << desc.ModeDesc.RefreshRate.Denominator
+            << " rotation=" << static_cast<int>(desc.Rotation);
+
+        if (!output)
+        {
+            std::cout << " output5=unavailable" << std::endl;
+            return;
+        }
+
+        IDXGIOutput5* output5 = nullptr;
+        const bool hasOutput5 = SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput5), (void**)&output5));
+        std::cout << " output5=" << (hasOutput5 ? "available" : "missing");
+        SafeRelease(&output5);
+
+        UINT modeCount = 0;
+        const HRESULT modeHr = output->GetDisplayModeList(DXGI_FORMAT_R10G10B10A2_UNORM, 0, &modeCount, nullptr);
+        std::cout << " r10g10b10a2_modes="
+            << (SUCCEEDED(modeHr) ? std::to_string(modeCount) : std::string("err"))
+            << "(" << FormatHresult(modeHr) << ")";
+
+        IDXGIOutput6* output6 = nullptr;
+        if (SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput6), (void**)&output6)))
+        {
+            DXGI_OUTPUT_DESC1 desc1{};
+            if (SUCCEEDED(output6->GetDesc1(&desc1)))
+            {
+                std::cout << " color_space=" << static_cast<int>(desc1.ColorSpace)
+                    << " bits_per_color=" << static_cast<int>(desc1.BitsPerColor)
+                    << " max_lum=" << desc1.MaxLuminance
+                    << " hdr10=" << (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? "yes" : "no");
+            }
+            SafeRelease(&output6);
+        }
+        std::cout << std::endl;
+    });
+}
+
+void LogAcquiredTextureFormat(const D3D11_TEXTURE2D_DESC& desc)
+{
+    static std::mutex mutex;
+    static std::unordered_map<int, uint64_t> seen;
+    std::lock_guard<std::mutex> lock(mutex);
+    const uint64_t count = ++seen[static_cast<int>(desc.Format)];
+    if (count == 1)
+    {
+        std::cout << "[DDA-format] acquired_texture_format=" << DxgiFormatName(desc.Format)
+            << "(" << static_cast<int>(desc.Format) << ")"
+            << " " << desc.Width << "x" << desc.Height
+            << " sample=1" << std::endl;
     }
 }
 
@@ -251,6 +331,7 @@ public:
         }
 
         m_duplication->GetDesc(&m_duplDesc);
+        LogDuplicationFormatProbe(output, m_duplDesc);
 
         outScreenWidth = oDesc.DesktopCoordinates.right - oDesc.DesktopCoordinates.left;
         outScreenHeight = oDesc.DesktopCoordinates.bottom - oDesc.DesktopCoordinates.top;
@@ -292,6 +373,12 @@ public:
         {
             hr = resource->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&frameCtx.texture);
             resource->Release();
+            if (SUCCEEDED(hr) && frameCtx.texture)
+            {
+                D3D11_TEXTURE2D_DESC acquired{};
+                frameCtx.texture->GetDesc(&acquired);
+                LogAcquiredTextureFormat(acquired);
+            }
         }
         return hr;
     }
