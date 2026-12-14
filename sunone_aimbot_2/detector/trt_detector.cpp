@@ -10,7 +10,6 @@
 #include <opencv2/core/cuda_stream_accessor.hpp>
 #include <opencv2/cudaimgproc.hpp>
 #include <opencv2/cudawarping.hpp>
-#include <opencv2/dnn.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
