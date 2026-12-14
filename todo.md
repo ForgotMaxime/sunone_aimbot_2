@@ -1,87 +1,73 @@
-# Sunone Aimbot 2 — TODO Améliorations
+# TODO — Sunone Aimbot 2
 
-Synthèse des 5 subagents recherche (détection, capture, souris, overlay, archi).
-État après merge des 5 PRs #1-#5 (fork/main `441eafa9`) + fix C++20.
-Build CUDA validé (RTX 3060, CUDA 13.1, TRT 10.14) : `ai.exe` linké, **ctest 9/9 pass**.
-Légende : `[x]` fait, `[~]` partiel, `[ ]` restant.
+État au 2026-12-14 (5 PRs de modernisation prouvée mergées : #9 → #13).
+`[x]` mesuré · `[~]` partiel · `[ ]` à faire · `[-]` rejeté par la mesure.
 
-## P0 — Latence capture → infer (gain 5-20ms)
+## Tours
 
-- [~] Ring SPSC triple-buffer latest-only — `LatestFrameRing` header-only ajouté, `deque<Mat>` legacy conservé, migration `capture.cpp` restante
-- [x] Skip infer si `AccumulatedFrames==0` (`GpuCaptureStatus::NoPresent`)
-- [x] Path GPU async : `cudaMemcpy2DFromArrayAsync` + stream dédié + ping-pong (fallback synchrone)
-- [x] `ReleaseFrame()` tôt + `Map(..., DO_NOT_WAIT)` + retry
-- [~] Crop+scale+BGRA→RGB+NCHW fusionné — preprocess fusionné sur même stream mais OpenCV restant, pas de kernel CUDA dédié
-- [ ] Affinité adapter DDA == device CUDA, `DuplicateOutput1`, thread haute priorité + `Acquire(0)` spin
-- [~] WGC `MinUpdateInterval` + pool FP16 — prep header seulement, câblage `winrt_capture.cpp` restant
-- [x] Verrouillage graphs + FP16 statique batch=1 (`sanitizeInferenceNode`)
-- [x] Bench e2e `--bench-e2e` QPC + CSV P50/P95/P99 (stub SendInput, à valider sur machine CUDA)
+| Tour | Objet | Statut |
+|---|---|---|
+| T1 | Build CUDA vert | clos |
+| T2 | Bug DDA | clos (2×630 s, sanitizer 0) |
+| T3 | Merge PR #6 | clos |
+| T4 | Humanizer mesuré | clos — **5 correctifs identifiés, non implémentés** (instrument invalide) |
+| B | Crédibilité des tests | clos (PR #7) |
+| C | Latence réelle | clos (PR #8) |
+| M | Modernisation prouvée | clos (PRs #9 → #13) |
+| M2 | Dataset + qualité du modèle | **bloqué : il faut des données de jeu** |
+| T6 | Test unitaire de la garde de géométrie | ouvert (petit) |
 
-## P0 — Détection IA
+## Modernisation — ce qui est fait et prouvé
 
-- [ ] A/B YOLOv12n vs v11n vs v10n réentraîné jeu
-- [x] Figer export TRT statique 320 FP16 + workspace 2Go (onnxsim manuel, cf `docs/guides/trt-export.md`)
-- [~] EfficientNMS_TRT — hook détection shape-6 seulement, NMS CPU conservé
-- [~] CUDA-graphs warmup `enqueueV3` avant capture — pas de profiling `trtexec`/`nsys`
-- [x] Letterbox 114 + inverse exacte, conf par classe, `max_det` clamp 20-50
-- [ ] Résolution ROI (320-384 scan + 640 crop) — defaults non changés
-- [ ] SAHI-lite 2x2 si no-target/ROI
-- [~] Tracker — hysteresis 0.35/0.15 + EMA + extrapolation fait ; ByteTrack complet (`motcpp`) non intégré
-- [x] Hystérésis + EMA + extrapolation timestamp
-- [ ] INT8 PTQ calibré (conditionnel, seulement si budget FPS manqué)
-- [x] Depth : garder `depth_anything_v2_vits_224` async 10-15Hz (décision + doc)
-- [x] Décision closed-vocab (rejeter World/RT-DETR/NAS)
+- [x] **Architecture CUDA `sm_86`** — correction ; `cuobjdump` = `sm_86` seul ; **gain nul**, écrit dans le code
+- [x] **sccache** — 3,1 s à chaud, 99,1 % hits, binaire identique
+- [x] **OpenCV slim** — 245,7 → 113,8 Mo, `-FullOpenCv` conservé, `-j 6` par défaut
+- [x] **Porte de latence** — `ENVIRONMENT_NOT_IDLE` (exit 4), `NOISY` (exit 3), baseline 2,791 ms
+- [x] **`SendInput` mesuré** — p50 ~48 µs, étiqueté « appel user-mode seulement »
+- [x] **Harnais AP par bucket natif + rappel@0.4** — validé sur fixture calculée à la main
+- [x] **Audit corrigé** — le « clone par frame » était du code mort : erreur gardée visible
 
-## P0 — Souris / humanisation `mouse/mouse.cpp`
+## Modernisation — rejeté par la mesure (ne pas rouvrir sans donnée nouvelle)
 
-- [x] Deadzone + delays 30-120ms + stickiness opt-in (défaut OFF, legacy identique)
-- [x] Overshoot 3-8px si dist>16px (gated)
-- [x] Filtre 1€/EMA après Kalman (gated)
-- [x] Fitts `MT` → maxSubsteps (gated)
-- [x] Minimum-jerk smootherstep (gated)
-- [x] Bruit OU/Perlin seed par node (gated, legacy défaut)
-- [ ] P/PD bi-état FLICK/SETTLE + Smooth X/Y séparés
-- [x] Lead adaptatif + coasting decay (gated)
-- [~] Anti-recul pattern-playback — stub + doc `firmware/HUMANIZER_JITTER.md`, chemin legacy byte-identique
-- [~] HW passthrough/jitter — doc host-side seulement, non validé hardware
-- [ ] Anti-télémétrie (FOV dynamique, dérive session, fatigue, miss)
+- [-] **Câbler le ring en défaut** — inerte en DDA+CUDA (`publish_locks=0`), copies 0/0 ; gardé derrière un flag OFF
+- [-] **`DuplicateOutput1`** — bureau déjà BGRA8 SDR, et l'API renvoie `DXGI_ERROR_UNSUPPORTED` sur cet adaptateur
+- [-] **FP8** — SM86 n'a pas de FP8 matériel
+- [-] **`EfficientNMS_TRT`** — déprécié depuis TRT 10.12 ; le NMS natif TRT 11 casse les CUDA graphs
+- [-] **Modules C++20**, **`std::execution`**, **coroutines dans le hot path**, **`moodycamel` en 1p1c** — sur-ingénierie mesurée ou non livrable
+- [-] **OpenCV 5.x** — casse API, modules en contrib, aucun gain prouvé
 
-## P1 — Overlay / Config / UX
+## Le vrai levier restant : le modèle
 
-- [ ] Palette `Ctrl+K` fuzzy search
-- [x] `ImGuiTextFilter` combos longs
-- [x] Hotkeys press-to-capture + conflits + `None`
-- [~] Presets JSON `presets/*.json` + migrate `[Games]` — Apply/Delete/Refresh/Save OK, pas de New/Duplicate inline
-- [~] `schema_version=2` + migrate + backup atomique — pas de `config.schema.json`
-- [~] VSync toggle + FPS cap + idle sleep — `FLIP_DISCARD` vs `FLIP_SEQUENTIAL` non testé
-- [ ] Fonts dynamiques ImGui 1.92 + HiDPI
-- [ ] Multi-langue live-switch
-- [ ] Onboarding first-run + manuel cherchable
-- [~] Debug Conf couleur + Infer ms + FOV ring — pas de bone numbers / sent-input visualizer
-- [x] Toast save/F4 + pastille dirty
+### [ ] M2a — Dataset de jeu (bloquant tout le reste)
+- [ ] Enregistrer quelques minutes de gameplay via le node `CollectDataset` (pré-labellisation `auto_label_min_conf`)
+- [ ] Constituer 3 buckets exploables (`<8`, `8-16`, `16-32` px natifs) avec au moins ~50 boîtes par bucket
+- [ ] Split **par match**, jamais par frame (sinon fuite temporelle)
 
-## P1 — Archi / Perf / Build
+### [ ] M2b — Mesures à produire sur ce dataset
+- [ ] Baseline YOLOv11n 320 px : AP50-95 par bucket + **rappel@0,4** (`tools/eval/detect_eval.py`)
+- [ ] Comparer aux candidats **dans le même artefact TRT** que celui qui produit la latence
+- [ ] Critère d'acceptation : **+2 pt AP50-95 sur le bucket 8-16 px** ET P99 e2e ≤ 5 ms ET pas de régression de rappel > 1 pt
 
-- [x] `std::jthread` + `stop_token`
-- [ ] Pool work-stealing / coroutines capture→infer
-- [ ] Header-units C++20 modules
-- [x] `CMakePresets.json` + `vcpkg.json` + sccache (à valider au configure)
-- [x] Timing-cache TRT + engine versionné + `BuilderOptimizationLevel`
-- [~] NMS par classe + AVX2 CPU — pas de NMS GPU
-- [ ] SPSC + pools `pmr` capture→infer→mouse
-- [~] Tracy `OFF` zéro-coût + `ZoneScoped` — non compilé, tag `v0.11` à confirmer
-- [ ] Modularité event-bus + plugins jeux DLL
-- [~] Tests golden NMS + migrate (harnais maison) — pas de Catch2, pas de CI workflow, pas d'asan
+### [ ] M2c — Leviers chiffrés par la veille (à instruire seulement si M2b les justifie)
+- [ ] Tête **P2** (stride 4) — gain non chiffré, pari architectural
+- [ ] **NWD** dans l'assignation (+1 à +3 pt AP_S sur domaine réaliste, pas +6)
+- [ ] **Copy-paste** des petits objets (+1,2 pt AP_S mesuré)
+- [ ] **`close_mosaic`** en fin d'entraînement
+- [ ] **Pré-entraînement synthétique** (+0,26 mAP en domaine jeu ; les augmentations standard *dégradent* en domaine jeu)
+- [ ] YOLO26n (STAL) — AP_S vendor non répliqué, licence AGPL-3.0 : à évaluer, pas à adopter par défaut
 
-## Ordre d'attaque — état
+## Deuxième vague d'upgrades (aucun gain promis, non instruits)
 
-1. [~] Ring + skip (migration `capture.cpp` restante)
-2. [x] Async CUDA + ReleaseFrame
-3. [x] TRT FP16 + graphs + letterbox
-4. [ ] Export 12n A/B + EfficientNMS complet
-5. [~] Hystérésis fait, ByteTrack complet restant
-6. [x] Délais/deadzone + overshoot + 1€ (gated OFF — activer/tester en jeu)
-7. [~] Fitts + Perlin fait, P/PD restant
-8. [~] Bench e2e fait, kernel préprocess GPU restant
-9. [~] Presets + schema + toast faits, palette restante
-10. [~] jthread + presets + Tracy + timing-cache faits, à valider par build réel
+- [ ] TensorRT 10.16.1 (réduction de risque ; DLL `lib` → `bin`)
+- [ ] CUDA 13.5 U1 (correction du bug de divergence depuis 12.8) — **install système, décision utilisateur**
+- [ ] OpenCV 4.14.0 (correctifs, sans casse)
+- [ ] C++23 ciblé (`std::expected`, `std::print`) — **aucun gain runtime promis**
+- [ ] ImGui 1.93.1 (cosmétique, 86 appels de dessin à vérifier visuellement)
+
+## Inventaire partiel (pas des tours)
+
+- [~] YOLOv12/v13 : la veille conclut que changer de famille ne gagne pas sur petit objet — ne pas instruire
+- [~] Tracker ByteTrack C++ : +4 HOTA / +8 IDF1 pour 0,9 ms — candidat, aucune donnée de jeu pour le mesurer
+- [ ] Presets JSON + `schema_version` validés au `cmake --preset`
+- [ ] Palette `Ctrl+K`, fonts dynamiques, multi-langue, onboarding
+- [ ] Pool work-stealing / modules / event-bus — **explicitement déconseillés** par la veille à cette échelle
