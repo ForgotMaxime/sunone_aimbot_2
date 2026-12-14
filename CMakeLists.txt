@@ -39,7 +39,12 @@ if(AIMBOT_ASAN)
 endif()
 
 if(AIMBOT_USE_SCCACHE)
-    find_program(AIMBOT_SCCACHE_PROGRAM sccache)
+    # User-local install first: the campaign installed sccache 0.21.0 under
+    # %LOCALAPPDATA%\Programs\sccache without touching the machine PATH.
+    find_program(AIMBOT_SCCACHE_PROGRAM
+        NAMES sccache
+        HINTS "$ENV{LOCALAPPDATA}/Programs/sccache"
+              "$ENV{LOCALAPPDATA}/Programs/sccache/bin")
     if(AIMBOT_SCCACHE_PROGRAM)
         set(CMAKE_C_COMPILER_LAUNCHER "${AIMBOT_SCCACHE_PROGRAM}")
         set(CMAKE_CXX_COMPILER_LAUNCHER "${AIMBOT_SCCACHE_PROGRAM}")

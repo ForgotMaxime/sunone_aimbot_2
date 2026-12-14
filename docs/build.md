@@ -174,6 +174,23 @@ ctest --test-dir build/cuda -C Release --output-on-failure
 
 Run `ai.exe` from the backend's output folder for a smoke test. See [provider benchmarks](guides/recipes.md#provider-benchmark) and [editor preview/benchmarks](guides/node-graphs.md#preview-and-performance-checks) for isolated checks.
 
+### sccache (optional, user-local)
+
+`sccache` is not installed machine-wide. Put `sccache.exe` under
+`%LOCALAPPDATA%\Programs\sccache` and configure the preset:
+
+```powershell
+cmake --preset cuda-release-cached
+cmake --build --preset cuda-release-cached --parallel
+```
+
+The preset turns `AIMBOT_USE_SCCACHE=ON`, forces
+`CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded` (without it MSVC cache entries
+never hit, the PDB name is unique per compile) and builds tests so `ctest` can
+verify the tree. Measured 2026-12-14 on this machine: cold cache 143.8 s vs
+122.2/170.5/154.2 s without a launcher; warm cache 3.1 s and 3.2 s, 99 % hits,
+nvcc included. `ai.exe` disassembly is byte-identical across all builds.
+
 ### Test presets: labels, JUnit, stress, ASan
 
 Configure presets write to `build/<presetName>`, so `cuda-release` builds in

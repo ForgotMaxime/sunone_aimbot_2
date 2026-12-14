@@ -26,6 +26,18 @@
       }
     },
     {
+      "name": "cuda-release-cached",
+      "displayName": "CUDA/TensorRT Release + sccache",
+      "description": "Same as cuda-release with the sccache launcher (user-local install, no machine PATH change). Embedded debug info is required or the MSVC cache misses; tests are built so the tree can be verified with ctest.",
+      "inherits": "cuda-release",
+      "binaryDir": "${sourceDir}/build/cuda-sccache",
+      "cacheVariables": {
+        "AIMBOT_USE_SCCACHE": "ON",
+        "CMAKE_MSVC_DEBUG_INFORMATION_FORMAT": "Embedded",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
       "name": "dml-release",
       "displayName": "DirectML Release",
       "inherits": "base",
@@ -33,8 +45,7 @@
         "AIMBOT_USE_CUDA": "OFF",
         "BUILD_TESTING": "OFF"
       }
-    },
-    {
+    },    {
       "name": "ci",
       "displayName": "CI (windows-2022, DML, tests)",
       "inherits": "base",
@@ -72,6 +83,11 @@
     {
       "name": "cuda-release",
       "configurePreset": "cuda-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "cuda-release-cached",
+      "configurePreset": "cuda-release-cached",
       "configuration": "Release"
     },
     {
