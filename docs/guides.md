@@ -16,6 +16,7 @@
 | [Troubleshooting](guides/troubleshooting.md) | Diagnostic checklist |
 | [Build workflow](guides/build-workflow.md) | Setup and local rebuilds |
 | [Latency gate](guides/latency-gate.md) | Local P99 gate against a versioned baseline |
+| [Frame ring](guides/frame-ring.md) | Latest-only capture publish path, drop policy, rollback |
 
 References: [Configuration](config.md) · [Build from source](build.md).
 

@@ -162,6 +162,15 @@ void draw_stats()
     int latestWidth = 0;
     int latestHeight = 0;
     size_t queueDepth = 0;
+#if AIMBOT_LATEST_FRAME_RING
+    // Latest-only ring: no mutex, no queue; depth is 0 or 1 by construction.
+    {
+        const cv::Size ringSize = captureLatestRing().size();
+        latestWidth = ringSize.width;
+        latestHeight = ringSize.height;
+        queueDepth = captureLatestRing().depth();
+    }
+#else
     {
         std::lock_guard<std::mutex> lk(frameMutex);
         if (!latestFrame.empty())
@@ -171,6 +180,7 @@ void draw_stats()
         }
         queueDepth = frameQueue.size();
     }
+#endif
 
     const int captureFpsLimit = std::max(0, config.capture_fps);
     const float currentFrameTimeMs = (current_fps > 0.01f) ? (1000.0f / current_fps) : 0.0f;

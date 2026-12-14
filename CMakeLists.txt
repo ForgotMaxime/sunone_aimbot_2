@@ -30,6 +30,7 @@ option(AIMBOT_COPY_RUNTIME_DLLS "Copy required runtime DLLs next to ai.exe after
 option(AIMBOT_TRACY "Enable Tracy profiling (FetchContent wolfpld/tracy, OFF by default)" OFF)
 option(AIMBOT_ENABLE_AVX2 "Enable AVX2 fast path for NMS post-processing" ON)
 option(AIMBOT_USE_SCCACHE "Use sccache compiler launcher when available" OFF)
+option(AIMBOT_LATEST_FRAME_RING "Publish captured frames through the lock-free latest-only ring instead of the deque+mutex path (default OFF: ON requires a measurement on a CPU capture path; enable with -DAIMBOT_LATEST_FRAME_RING=ON)" OFF)
 option(AIMBOT_ASAN "Instrument the test executables with MSVC AddressSanitizer (/fsanitize=address), never ai or CUDA sources" OFF)
 
 if(AIMBOT_ASAN)
@@ -444,6 +445,12 @@ target_compile_definitions(ai PRIVATE
     _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
 )
 
+if(AIMBOT_LATEST_FRAME_RING)
+    target_compile_definitions(ai PRIVATE AIMBOT_LATEST_FRAME_RING=1)
+else()
+    target_compile_definitions(ai PRIVATE AIMBOT_LATEST_FRAME_RING=0)
+endif()
+
 if(MSVC)
     target_compile_options(ai PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:/W3>
@@ -647,6 +654,21 @@ if(BUILD_TESTING)
         target_compile_options(overlay_window_geometry_tests PRIVATE /W3 /permissive- /EHsc /utf-8)
     endif()
     add_test(NAME overlay_window_geometry_regressions COMMAND overlay_window_geometry_tests)
+    # Latest-only frame ring: zero-copy publishes, depth of one, and a live
+    # producer/consumer pair (2026-12-14 campaign).
+    add_executable(frame_ring_tests
+        "${CMAKE_SOURCE_DIR}/tests/unit/frame_ring_tests.cpp")
+    target_include_directories(frame_ring_tests PRIVATE
+        "${SRC_DIR}"
+        "${AIMBOT_OPENCV_INCLUDE_DIR}")
+    target_link_libraries(frame_ring_tests PRIVATE "${AIMBOT_OPENCV_LIBRARY}")
+    if(MSVC)
+        set_target_properties(frame_ring_tests PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        target_compile_options(frame_ring_tests PRIVATE /W3 /permissive- /EHsc /utf-8)
+    endif()
+    add_dependencies(frame_ring_tests ai)
+    add_test(NAME frame_ring_regressions COMMAND frame_ring_tests)
+    set_tests_properties(frame_ring_regressions PROPERTIES TIMEOUT 120 LABELS "unit")
     # Exercise the real worker and control loop against fake input. This target
     # is backend independent and does not initialize CUDA, ORT or capture.
     add_executable(input_runtime_tests

@@ -45,7 +45,7 @@ portabilité). Vérification : `cuobjdump --list-elf` doit afficher `sm_86`.
 | DLL binaires | `ghub_mouse.dll`, `rzctl.dll` | provenance non documentée |
 | `catch2` dans `vcpkg.json` | **0 utilisation** (`CATCH_`/`TEST_CASE` = 0) | dépendance morte |
 | OpenCV vendoré | **7 708 fichiers** source, 731 installés, DLL **245,7 Mo** | traverse chaque configure ; `WITH_CUDNN` + `OPENCV_DNN_CUDA` compilés et **jamais appelés** |
-| `deque<cv::Mat>` + mutex | `capture.cpp:349` `clone()` par frame | verrou + ~300 Ko/frame ; `LatestFrameRing` **non câblé** (0 référence) |
+| `deque<cv::Mat>` + mutex | **corrigé le 2026-12-14 après mesure** : `capture.cpp:349` était du **code mort** (`getBatchFromQueue`, 0 appelant, supprimé) ; le chemin réel publiait un en-tête sans copier un octet et la deque était déjà bornée à 1 ; en DDA+CUDA le bloc de publication n'est jamais atteint (`publish_locks=0`, `ring_published=0`, `needCpuCopyFromGpu` figé à `false`) | la ligne d'origine (« `clone()` par frame, ~300 Ko/frame, verrou chaud ») **était fausse** ; copies mesurées 0/0, profondeur 1/1, verrou 0 des deux côtés. `LatestFrameRing` reste disponible derrière `AIMBOT_LATEST_FRAME_RING`, **OFF par défaut** |
 | `std::map` + mutex | graphe de nœuds (~150 types) | contention potentielle |
 
 ## 3. Ce que la veille interdit d'instruire
@@ -68,7 +68,7 @@ portabilité). Vérification : `cuobjdump --list-elf` doit afficher `sm_86`.
 | 2 | **Installer sccache 0.21 et le vérifier** | temps de build (hit rate externe 58-99 %) | 3 builds propres chronométrés, `--show-stats`, binaire identique | **S** |
 | 3 | **Maigrir OpenCV** (`WITH_CUDNN=OFF`, `OPENCV_DNN_CUDA=OFF`, `BUILD_LIST` réduit) | DLL < 245,7 Mo, build plus court, moins de surface | octets DLL + durée de build + ctest 9/9 + 500 frames golden | **M** |
 | 4 | **Porte de latence locale** | sans elle aucun autre gain n'est prouvable | script percentile/bootstrap, P99, CoV < 3 %, marge 5 % + 2 ms | **S** |
-| 5 | **Câbler `LatestFrameRing`, supprimer `clone()`** | −0,1 à −1 ms P99, −300 Ko/frame | `--bench-e2e` P50/P95/P99, 3 runs, A/B flag | **M** |
+| 5 | **Câbler `LatestFrameRing`, supprimer `clone()`** — **corrigé le 2026-12-14** : le `clone()` était du code mort et le chemin publié ne copiait rien ; ring livré **OFF par défaut** (copies 0/0, profondeur 1/1, `publish_locks=0`), gain par frame **nul** sur la configuration livrée | 0 mesuré (l'estimation −0,1 à −1 ms P99 et −300 Ko/frame reposait sur une lecture fausse du code) | sonde structurelle + `frame_ring_tests` + 60 s app `cuda_map_failed=0` ; une mesure de latence exigerait un chemin de capture CPU | **M** |
 | 6 | **CUDA 13.5 U1** | correctness (bug divergence depuis 12.8) | golden + compute-sanitizer + p50/p99 non dégradés | **M** |
 
 Deuxième vague : TRT 10.16.1 (réduction de risque), OpenCV 4.14 (sans casse), ImGui 1.93.1 (si diff visuel statique propre), C++23 ciblé (`expected`/`print`, **aucun gain runtime promis**).

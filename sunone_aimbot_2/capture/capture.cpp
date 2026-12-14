@@ -42,6 +42,13 @@
 cv::Mat latestFrame;
 std::mutex frameMutex;
 
+// Frame-ring campaign instrumentation: what the publish path really does.
+std::atomic<uint64_t> capturePublishLocks{ 0 };
+std::atomic<uint64_t> capturePublishClones{ 0 };
+std::atomic<uint64_t> capturePublishCloneBytes{ 0 };
+std::atomic<uint64_t> captureLegacyQueueDepthMax{ 0 };
+std::atomic<int64_t> captureFrameAgeMicros{ -1 };
+
 std::atomic<int> screenWidth(0);
 std::atomic<int> screenHeight(0);
 
@@ -249,6 +256,14 @@ void MaybeLogCudaCaptureDiagnostics(CudaCaptureDiagnostics& diag, const CaptureT
         << " cpu_fallback_empty=" << diag.cpuFallbackEmpty
         << " cpu_path_frames=" << diag.cpuPathFrames
         << " trt_cpu_submitted=" << diag.trtCpuSubmitted
+        << " publish_locks=" << capturePublishLocks.load(std::memory_order_relaxed)
+        << " publish_clones=" << capturePublishClones.load(std::memory_order_relaxed)
+        << " publish_clone_bytes=" << capturePublishCloneBytes.load(std::memory_order_relaxed)
+        << " legacy_queue_depth_max=" << captureLegacyQueueDepthMax.load(std::memory_order_relaxed)
+        << " ring_published=" << captureLatestRing().published()
+        << " ring_dropped=" << captureLatestRing().dropped()
+        << " ring_depth=" << captureLatestRing().depth()
+        << " frame_age_us=" << captureFrameAgeMicros.load(std::memory_order_relaxed)
         << std::endl;
 }
 #endif
@@ -334,21 +349,6 @@ private:
 };
 
 } // namespace
-
-std::vector<cv::Mat> getBatchFromQueue(int batch_size)
-{
-    std::vector<cv::Mat> batch;
-    std::lock_guard<std::mutex> lk(frameMutex);
-    const size_t target_size = (batch_size > 0) ? static_cast<size_t>(batch_size) : 0;
-    const size_t n = std::min(frameQueue.size(), target_size);
-
-    for (size_t i = 0; i < n; ++i)
-        batch.push_back(frameQueue[frameQueue.size() - n + i]);
-
-    while (batch.size() < target_size && !batch.empty())
-        batch.push_back(batch.back().clone());
-    return batch;
-}
 
 void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
 {
@@ -507,6 +507,7 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
 
         auto clearCaptureFrames = [&]()
         {
+            captureLatestRing().clear();
             std::lock_guard<std::mutex> lock(frameMutex);
             latestFrame.release();
             frameQueue.clear();
@@ -710,6 +711,9 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
 
             cv::Mat sourceCpu;
             cv::Mat detectionFrame;
+            // QPC of the desktop present carried by this frame (0 when unknown):
+            // used to log present->publish age in the capture diagnostics.
+            int64_t presentQpcForAge = 0;
             std::chrono::steady_clock::time_point frameTimestamp{};
             bool frameSubmittedToDetector = false;
             bool skipCpuFallbackThisFrame = false;
@@ -737,6 +741,20 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
                         {
                             cudaDiag.gpuPresentFrames++;
                             captureGpuPresentFramesTotal.fetch_add(1, std::memory_order_relaxed);
+                            if (info.lastPresentTimeQpc > 0)
+                            {
+                                presentQpcForAge = info.lastPresentTimeQpc;
+                                LARGE_INTEGER frequency{};
+                                LARGE_INTEGER counter{};
+                                ::QueryPerformanceFrequency(&frequency);
+                                ::QueryPerformanceCounter(&counter);
+                                if (frequency.QuadPart > 0)
+                                {
+                                    const int64_t ageMicros = static_cast<int64_t>(
+                                        (counter.QuadPart - info.lastPresentTimeQpc) * 1000000 / frequency.QuadPart);
+                                    captureFrameAgeMicros.store(ageMicros, std::memory_order_relaxed);
+                                }
+                            }
                         }
                         else if (info.hasLastMouseUpdateTime)
                         {
@@ -913,11 +931,20 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
 
             if (!sourceCpu.empty())
             {
+#if AIMBOT_LATEST_FRAME_RING
+                // Latest-only ring: shallow header publish, no clone, no mutex.
+                captureLatestRing().publish(sourceCpu);
+#else
+                capturePublishLocks.fetch_add(1, std::memory_order_relaxed);
                 std::lock_guard<std::mutex> lock(frameMutex);
                 latestFrame = sourceCpu;
                 if (frameQueue.size() >= 1)
                     frameQueue.pop_front();
                 frameQueue.push_back(latestFrame);
+                const uint64_t depth = static_cast<uint64_t>(frameQueue.size());
+                if (depth > captureLegacyQueueDepthMax.load(std::memory_order_relaxed))
+                    captureLegacyQueueDepthMax.store(depth, std::memory_order_relaxed);
+#endif
             }
             frameCV.notify_one();
 
