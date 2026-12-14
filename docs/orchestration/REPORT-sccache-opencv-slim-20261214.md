@@ -123,6 +123,33 @@ reconstruit après ce retrait (16,7 s, exit 0) et `ctest` 9/9.
    et ne produit aucune boîte. **Les boîtes ne sont donc pas comparées** — voir
    « Non fait ».
 
+## Régime de build et charge machine (consigne du 2026-12-14)
+
+Consigne reçue en cours de tâche : un seul build à la fois, OpenCV plafonné à
+`-j 6`, pas de porte de latence pendant un build. Voici l'état réel des runs
+déjà effectués, sans réécriture.
+
+| Run | Parallélisme | Durée | RAM libre mesurée |
+|---|---|---|---|
+| OpenCV slim (1er, `build/ocv-cuda-slim`) | `--parallel` **non plafonné** (16 threads logiques) | 277 s (configure 33 s + build 244 s) | **non instrumentée à l'époque** |
+| OpenCV slim (refait, `build/ocv-cuda-slim-j6`) | **`--parallel 6`** | **357 s** (configure 33 s + build 324 s) | 8,61 Go avant, **8,08 Go** pendant, 15,17 Go après |
+| sccache A/B, 6 builds propres | `--parallel` non plafonné | voir section TASK 3 | non instrumentée à l'époque |
+| Porte de latence (toutes passes) | aucun build en cours | — | non instrumentée à l'époque |
+
+- Le premier build OpenCV a bien utilisé `--parallel` sans plafond (ligne du
+  log : `Build parallel args: --parallel`), donc **277 s n'est pas un chiffre
+  conforme à la nouvelle consigne** ; le rebuild à `-j 6` donne **357 s**, soit
+  +80 s (+33 %), et c'est ce chiffre-là qui est opposable. La DLL produite est
+  identique en taille : 113 814 016 o dans les deux installs.
+- Aucun de mes builds n'a été exécuté en parallèle d'un autre build, d'un
+  bench ou d'un ctest : les plages horaires ne se recouvrent pas (sccache
+  00:50-01:05, OpenCV 01:30-01:35 puis 01:47-01:53, porte de latence avant
+  00:45). En revanche je n'ai **pas** échantillonné la RAM libre pendant les
+  premiers runs : cette mesure manque, et l'observation de 3,2 Go libres faite
+  par le superviseur pendant un build non plafonné confirme le risque.
+- Pour la suite : OpenCV toujours via `-MaxCpuCount 6`, un seul chantier
+  compilant à la fois, aucune mesure de latence pendant une compilation.
+
 ## Fichiers modifiés
 
 | Fichier | Nature |
