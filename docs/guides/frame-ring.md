@@ -1,16 +1,20 @@
 # Latest-only frame ring (capture publish path)
 
-`AIMBOT_LATEST_FRAME_RING=ON` (default) publishes a captured CPU frame through
+`AIMBOT_LATEST_FRAME_RING=ON` publishes a captured CPU frame through
 `LatestFrameRing` instead of the legacy `deque<cv::Mat>` + `frameMutex` pair.
-Rollback is one configure line: `-DAIMBOT_LATEST_FRAME_RING=OFF`.
+**The flag is OFF by default.** ON requires a measurement on a CPU capture path
+(winrt, udp, virtual camera): the shipped DDA+CUDA configuration never reaches
+the publish block, so enabling it by default would ship an unproven behaviour
+change. Rollback/roll-forward is one configure line:
+`-DAIMBOT_LATEST_FRAME_RING=OFF|ON`.
 
 ## What the ring is
 
 - Three slots, single producer (capture thread), single consumer (latest-frame
   reader).
 - A publish stores a **shallow `cv::Mat` header**: no pixel copy, no `clone()`,
-  no mutex. Slot ownership is a CAS protocol (`Free → Writing → Ready →
-  Reading → Free`), so a header is never written while another thread copies it.
+  no mutex. Slot ownership is a CAS protocol (`Free â†’ Writing â†’ Ready â†’
+  Reading â†’ Free`), so a header is never written while another thread copies it.
 - A read copies the newest header only. The pixels stay alive through the Mat
   refcount, so a reader that keeps the header keeps valid pixels.
 
@@ -23,7 +27,7 @@ a backlog of stale frames. What this changes:
 
 - **Changed**: an unread frame is discarded; `deque`-style backlog is gone;
   consumers always get the freshest frame.
-- **Not changed**: pixel content, capture rate/format, D3D11↔CUDA interop, the
+- **Not changed**: pixel content, capture rate/format, D3D11 to CUDA interop, the
   preprocess kernel, the detector path. A reader that holds a header keeps its
   pixels even after newer publishes.
 
@@ -44,7 +48,7 @@ ring is inert. It matters for CPU capture methods (winrt, udp, virtual camera)
 and any future path that materialises `sourceCpu`, where it replaces one mutex
 acquisition per frame with a lock-free header swap.
 
-`frame_age_us` is present→capture age (QPC): the 9-18 ms observed at 60 fps is
+`frame_age_us` is presentâ†’capture age (QPC): the 9-18 ms observed at 60 fps is
 about one frame period, not a publish cost.
 
 ## Diagnostics
@@ -53,5 +57,5 @@ about one frame period, not a publish cost.
 `publish_clones`, `publish_clone_bytes`, `legacy_queue_depth_max`,
 `ring_published`, `ring_dropped`, `ring_depth`, `frame_age_us`.
 `tests/unit/frame_ring_tests.cpp` (`frame_ring_regressions` in ctest) proves
-zero-copy publishes, depth ≤ 1, drop accounting, kept-header liveness and a
+zero-copy publishes, depth â‰¤ 1, drop accounting, kept-header liveness and a
 live producer/consumer pair.

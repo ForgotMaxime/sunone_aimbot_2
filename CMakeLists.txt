@@ -30,7 +30,7 @@ option(AIMBOT_COPY_RUNTIME_DLLS "Copy required runtime DLLs next to ai.exe after
 option(AIMBOT_TRACY "Enable Tracy profiling (FetchContent wolfpld/tracy, OFF by default)" OFF)
 option(AIMBOT_ENABLE_AVX2 "Enable AVX2 fast path for NMS post-processing" ON)
 option(AIMBOT_USE_SCCACHE "Use sccache compiler launcher when available" OFF)
-option(AIMBOT_LATEST_FRAME_RING "Publish captured frames through the lock-free latest-only ring instead of the deque+mutex path (rollback: -DAIMBOT_LATEST_FRAME_RING=OFF)" ON)
+option(AIMBOT_LATEST_FRAME_RING "Publish captured frames through the lock-free latest-only ring instead of the deque+mutex path (default OFF: ON requires a measurement on a CPU capture path; enable with -DAIMBOT_LATEST_FRAME_RING=ON)" OFF)
 option(AIMBOT_ASAN "Instrument the test executables with MSVC AddressSanitizer (/fsanitize=address), never ai or CUDA sources" OFF)
 
 if(AIMBOT_ASAN)

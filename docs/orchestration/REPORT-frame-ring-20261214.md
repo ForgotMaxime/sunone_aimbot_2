@@ -78,6 +78,30 @@ un gain.
   D3D11↔CUDA, noyau de prétraitement, chemin détecteur. Un lecteur qui garde un
   en-tête garde ses pixels (refcount du `Mat`).
 
+## Corrections appliquées après revue (2026-12-14)
+
+1. **Flag OFF par défaut.** `AIMBOT_LATEST_FRAME_RING` est OFF : ON changeraît
+   le comportement des chemins de capture CPU (winrt/udp/caméra) sans bénéfice
+   mesuré, et le chemin livré ne l'exerce pas. Le guide dit désormais : « ON
+   exige une mesure sur un chemin de capture CPU ».
+2. **Code mort supprimé.** `getBatchFromQueue` (l'unique `clone()` de
+   `capture.cpp`) n'avait **0 appelant** (grep avant suppression : 1 occurrence,
+   la définition). Supprimé, build OK, `ctest` **10/10**.
+3. **Tests du ring conservés** : ils valident la structure (zéro copie,
+   profondeur ≤ 1, drops, producteur/consommateur) si un chemin CPU est activé
+   un jour.
+4. **Audit corrigé, erreur visible** : `docs/analysis/obsolescence-audit-20261214.md`
+   garde la ligne d'origine marquée « corrigée le 2026-12-14 après mesure : le
+   clone était du code mort », avec les chiffres (copies 0/0, profondeur 1/1,
+   `publish_locks=0`).
+
+### Leçon
+
+Une structure de données « plus moderne » sur un chemin jamais atteint ne
+produit aucun gain, et un audit doit vérifier les **appelants** avant de compter
+les copies. Le `clone()` de `capture.cpp:349` a induit l'audit en erreur pendant
+toute la campagne : il était dans une fonction morte.
+
 ## Non fait
 
 - **A/B sur un chemin où la publication tourne réellement** : en DDA+CUDA,
