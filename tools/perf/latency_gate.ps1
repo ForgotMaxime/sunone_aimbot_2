@@ -12,13 +12,13 @@
       * a stage fails when it exceeds BOTH +5% relative and +2 ms absolute over
         its baseline, i.e. the accepted ceiling is max(baseline*1.05, baseline+2ms);
       * CoV of the measured percentile across repetitions is printed; above 10%
-        the verdict is NOISE and no pass/fail is claimed.
+        the verdict is NOISY and no pass/fail is claimed.
 
     This gate is LOCAL ONLY: no hosted CI, no GPU runner. Run it on an idle
     machine; a loaded host makes the percentiles meaningless (the script records
-    the CPU load it saw and says NOISE when the spread is too wide).
+    the CPU load and compiler processes it saw, refuses with ENVIRONMENT_NOT_IDLE when they are not clean, and says NOISY when the spread is too wide).
 
-    Exit codes: 0 = PASS, 1 = FAIL, 2 = bench error, 3 = NOISE (inconclusive).
+    Exit codes: 0 = PASS, 1 = FAIL, 2 = bench error, 3 = NOISY (inconclusive), 4 = ENVIRONMENT_NOT_IDLE (nothing measured).
 
 .PARAMETER Exe
     ai.exe to measure. Default: build\cuda\Release\ai.exe under the repo root.
@@ -188,17 +188,49 @@ if ($baselineData -and $baselineData.tolerance) {
     if ($null -ne $baselineData.tolerance.absolute_ms) { $absMarginMs = [double]$baselineData.tolerance.absolute_ms }
 }
 
-# ---- host state -------------------------------------------------------------
-$load = Get-HostLoadPercent
-$loadText = if ($null -eq $load) { "unknown" } else { ("{0:N1}%" -f $load) }
+# ---- environment ------------------------------------------------------------
+# The gate refuses to produce a verdict on a machine that is not idle: a build,
+# a VM or an IDE beside the bench is what made earlier runs unusable (CoV 9-20 %
+# and one invalid "-19 %" batch). Compilers and CPU are hard rules; VMs are
+# reported because the CPU sample already covers their cost.
+function Get-EnvironmentState {
+    $compilers = @(Get-Process -Name cl, ninja, msbuild, cmake, nvcc, link, clang, clang-cl -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty Name -Unique)
+    $vms = @(Get-Process -Name VBoxHeadless, qemu-system-x86_64, qemu-system-x86_64w, vmware-vmx, vmmem, vmwp -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty Name -Unique)
+    $loads = @()
+    for ($i = 0; $i -lt 3; $i++) {
+        $sample = Get-HostLoadPercent
+        if ($null -ne $sample) { $loads += $sample }
+        Start-Sleep -Milliseconds 200
+    }
+    $cpu = if ($loads.Count -gt 0) { ($loads | Measure-Object -Average).Average } else { $null }
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+    $freeGb = if ($os) { [math]::Round($os.FreePhysicalMemory / 1MB, 2) } else { $null }
+    return [pscustomobject]@{ Cpu = $cpu; FreeGb = $freeGb; Compilers = $compilers; Vms = $vms }
+}
+
+$environment = Get-EnvironmentState
+$cpuText = if ($null -eq $environment.Cpu) { "unknown" } else { ("{0:N1}%" -f $environment.Cpu) }
+$compilerText = if ($environment.Compilers.Count -eq 0) { "none" } else { ($environment.Compilers -join ",") }
+$vmText = if ($environment.Vms.Count -eq 0) { "none" } else { ($environment.Vms -join ",") }
+Write-Host "[gate] environment : cpu=$cpuText free_ram_gb=$($environment.FreeGb) compilers=$compilerText vms=$vmText"
+
+$environmentNotIdle = ($environment.Compilers.Count -gt 0) -or
+    (($null -ne $environment.Cpu) -and ($environment.Cpu -gt 15))
+if ($environmentNotIdle -and (-not $AllowBusy)) {
+    Write-Host ((("[gate] VERDICT: ENVIRONMENT_NOT_IDLE - cpu={0} compilers={1} vms={2}; nothing was measured " +
+        "(stop the build/VM/IDE or pass -AllowBusy to record an overridden run)") -f `
+        $cpuText, $compilerText, $vmText)) -ForegroundColor Yellow
+    exit 4
+}
+if ($environmentNotIdle) {
+    Write-Host "[gate] ENVIRONMENT_OVERRIDDEN by -AllowBusy; the figures below are recorded, not a verdict" -ForegroundColor Yellow
+}
+
 Write-Host "[gate] exe      : $Exe"
 Write-Host "[gate] baseline : $Baseline"
 Write-Host "[gate] params   : runs=$Runs warmup=$Warmup repetitions=$Repetitions metric=$Metric"
-Write-Host "[gate] host load: $loadText (local gate: run on an idle machine)"
-if (($null -ne $load) -and ($load -gt 25) -and (-not $AllowBusy)) {
-    Write-Host "[gate] host is busy (>25% CPU); percentiles from a loaded host are not a verdict (use -AllowBusy to run anyway)" -ForegroundColor Yellow
-    exit 3
-}
 
 # ---- bench process ----------------------------------------------------------
 function Invoke-BenchProcess {
@@ -302,6 +334,8 @@ if ($UpdateBaseline -and ($null -ne $quietBest)) { $best = $quietBest; $samples 
 $metricP99 = $best.P99
 
 Write-Host ""
+Write-Host ("environment at measurement: cpu={0} free_ram_gb={1} compilers={2} vms={3}" -f `
+    $cpuText, $environment.FreeGb, $compilerText, $vmText)
 Write-Host ("measured (ms, attempt {0}, {1} repetitions of {2} runs)" -f $best.Attempt, $Repetitions, $Runs)
 Write-Host ("{0,-12} {1,9} {2,9} {3,9} {4,9} {5,9} {6,9}" -f "stage", "p50 med", "p95 med", "p99 med", "p99 min", "p99 max", "p99 CoV")
 foreach ($stage in $stages) {
@@ -356,9 +390,12 @@ if ($UpdateBaseline) {
         schema       = 1
         captured_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
         machine      = [ordered]@{
-            gpu       = "$gpu".Trim()
-            host_load = $loadText
-            note      = "Local gate only: no hosted CI, no GPU runner. Recapture on an idle machine."
+            gpu         = "$gpu".Trim()
+            cpu         = $cpuText
+            free_ram_gb = $environment.FreeGb
+            compilers   = $compilerText
+            vms         = $vmText
+            note        = "Local gate only: no hosted CI, no GPU runner. Recapture on an idle machine."
         }
         bench        = [ordered]@{
             exe         = $Exe
@@ -383,7 +420,7 @@ if ($UpdateBaseline) {
 }
 
 if ($metricP99.CoV -gt $maxCov) {
-    Write-Host ("[gate] VERDICT: NOISE - CoV {0:N1}% > {1:N0}%; the measurement is too spread to conclude" -f `
+    Write-Host ("[gate] VERDICT: NOISY - CoV {0:N1}% > {1:N0}%; the measurement is too spread to conclude" -f `
         ($metricP99.CoV * 100.0), ($maxCov * 100.0)) -ForegroundColor Yellow
     exit 3
 }

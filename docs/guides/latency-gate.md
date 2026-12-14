@@ -2,8 +2,34 @@
 
 Mesure la latence end-to-end de `ai.exe` et la compare à une baseline versionnée.
 **Cette porte tourne en local uniquement** : pas de CI hébergée, pas de runner GPU.
-Un hôte chargé rend les percentiles inutilisables ; le script lit la charge CPU
-et refuse de conclure (verdict `NOISE`) quand la dispersion dépasse 10 %.
+
+## L'environnement est vérifié avant de mesurer
+
+La porte relève, avant tout lancement : charge CPU (moyenne de 3 échantillons),
+RAM libre, processus compilateurs (`cl`, `ninja`, `msbuild`, `cmake`, `nvcc`,
+`link`, `clang`, `clang-cl`) et machines virtuelles (`VBoxHeadless`, `qemu*`,
+`vmware-vmx`, `vmmem`, `vmwp`).
+
+| Condition | Verdict | Code |
+|---|---|---|
+| CPU > 15 % **ou** un compilateur tourne | `ENVIRONMENT_NOT_IDLE` (rien n'est mesuré) | **4** |
+| CoV > 10 % sur les répétitions | `NOISY` (aucune conclusion) | 3 |
+| P99 sous le plafond | `PASS` | 0 |
+| P99 au-dessus du plafond | `FAIL` | 1 |
+| binaire absent / bench KO / baseline absente | erreur | 2 |
+
+La présence d'une VM est **affichée** (`vms=`) mais ne bloque pas à elle seule :
+c'est le CPU qu'elle consomme qui décide. L'état mesuré est imprimé juste
+au-dessus des chiffres, pas en note de bas de page :
+
+```
+[gate] environment : cpu=4,3% free_ram_gb=7.98 compilers=none vms=VBoxHeadless
+environment at measurement: cpu=4,3% free_ram_gb=7.98 compilers=none vms=VBoxHeadless
+```
+
+`-AllowBusy` force la mesure malgré un environnement non conforme ; le script
+écrit alors `ENVIRONMENT_OVERRIDDEN` et les chiffres sont « enregistrés, pas un
+verdict ».
 
 ## Utilisation
 
@@ -12,26 +38,10 @@ et refuse de conclure (verdict `NOISE`) quand la dispersion dépasse 10 %.
 powershell -ExecutionPolicy Bypass -File tools\perf\latency_gate.ps1
 ```
 
-Sortie : tableau P50/P95/P99 par étage, comparaison à la baseline, verdict.
-
-Codes de sortie :
-
-| code | verdict | sens |
-|---|---|---|
-| 0 | `PASS` | P99 sous le plafond |
-| 1 | `FAIL` | P99 au-dessus du plafond |
-| 2 | erreur | binaire absent, bench KO, baseline absente |
-| 3 | `NOISE` | CoV > 10 % (ou hôte chargé > 25 %) : aucune conclusion |
-
 Options utiles : `-Runs 1000 -Warmup 200 -Repetitions 3 -Attempts 3` (défauts),
 `-Metric preprocess` pour cibler un étage, `-Exe <chemin>` pour un autre binaire,
-`-AllowBusy` pour mesurer malgré un hôte chargé, `-SkipPrewarm` pour ne pas
-jeter le premier processus.
-
-`-AllowBusy` sert au diagnostic, pas au verdict : un hôte saturé mais *stable*
-garde un CoV faible et peut sortir un FAIL qui ne dit rien du binaire (mesuré :
-57 % de charge, P99 16,99 ms, CoV 8,8 %). Sans `-AllowBusy`, la porte refuse de
-mesurer au-dessus de 25 % de charge (verdict `NOISE`, exit 3).
+`-AllowBusy` pour mesurer malgré un environnement non conforme, `-SkipPrewarm`
+pour ne pas jeter le premier processus.
 
 Avant la mesure, un premier processus est lancé puis jeté : le premier
 démarrage paie le mapping des DLL depuis le disque et la montée en fréquence du
@@ -47,7 +57,7 @@ jamais la règle.
   s'il dépasse **à la fois** +5 % relatif et +2 ms absolu : sous ~4 ms, 5 % est
   plus petit que le bruit de la machine, le plancher absolu évite les faux rouges.
 - **CoV imprimé** pour le percentile mesuré, sur les répétitions. Au-delà de
-  10 %, verdict `NOISE` : on ne conclut pas.
+  10 %, verdict `NOISY` : on ne conclut pas.
 - Le script vérifie aussi `status=ok`, `runs`, `warmup` et le nom du GPU
   enregistrés dans la baseline ; une baseline d'une autre machine n'est pas
   comparable.
@@ -62,12 +72,19 @@ en `acquire / preprocess / inference / postprocess / send_input`. Le résumé CS
 seule). Le script écrit son propre CSV temporaire pour ne lire que sa propre
 ligne.
 
+**Attention** : l'étage `send_input` du banc est un stub QPC, pas une vraie
+injection. Le coût réel de l'appel `SendInput` se mesure à part avec
+`tools/probe/sendinput_latency_probe.cpp` (10 000 appels, alternance (+1,0) /
+(-1,0), curseur remis en place). Mesuré le 2026-12-14 sur cette machine :
+p50 ≈ 47-50 µs, p95 60-78 µs, p99 80-151 µs (2 runs). C'est le coût de l'appel
+**user-mode**, pas la latence jusqu'au photon ni celle du périphérique.
+
 ## Baseline
 
 `tools/perf/baseline.json` versionne les valeurs de référence (médiane de 3
-répétitions de 1000 runs, warmup 200, premier processus jeté) avec la machine et
-la configuration du bench. Elle se met à jour **uniquement** après un changement
-mesuré et volontaire :
+répétitions de 1000 runs, warmup 200, premier processus jeté) avec la machine
+(CPU, RAM, compilateurs, VM mesurés au moment de la capture). Elle se met à
+jour **uniquement** après un changement mesuré et volontaire :
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\perf\latency_gate.ps1 -UpdateBaseline
@@ -78,9 +95,8 @@ plus rapide** parmi ceux qui passent le contrôle de CoV : un hôte chargé est
 lent de façon stable, ce n'est pas une référence. Et une baseline ne monte
 jamais toute seule : si la mesure est au-dessus de la valeur existante, le
 fichier est conservé (il faut `-ForceBaseline` pour l'écraser après un
-changement assumé). Sans cette règle, un passage sur une machine occupée
-transformerait la porte en tampon.
+changement assumé).
 
 Rejouer la porte sans `-UpdateBaseline` sur le binaire courant doit donner
-`PASS`. Si le verdict est `NOISE`, ne pas mettre à jour la baseline : refaire la
-mesure sur une machine au repos.
+`PASS`. Si le verdict est `NOISY` ou `ENVIRONMENT_NOT_IDLE`, ne pas mettre à
+jour la baseline : refaire la mesure sur une machine au repos.
