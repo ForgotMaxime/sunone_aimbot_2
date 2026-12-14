@@ -40,59 +40,123 @@ extern std::mutex frameMutex;
 extern std::condition_variable frameCV;
 extern std::atomic<bool> shouldExit;
 
-// P0 capture-latency: SPSC triple-buffer, latest-only.
+// P0 capture-latency: SPSC triple-buffer, latest-only (2026-12-14 campaign).
 // Single producer (capture thread) / single consumer (latest-frame reader).
-// Seqlock style: writer publishes an even sequence number when the slot is
-// stable; readers retry when the sequence is odd or changes mid-copy.
-// The legacy deque<cv::Mat>+mutex API above is kept untouched for
-// compatibility; capture.cpp migrates to this ring as a follow-up.
+// The producer publishes a shallow cv::Mat header into a slot it exclusively
+// owns: no pixel copy, no clone, no mutex. Slot ownership is a four-state CAS
+// protocol (Free -> Writing -> Ready -> Reading -> Free), so a header is never
+// written while another thread copies it. A seqlock is NOT usable here: a
+// retrying reader has already touched the refcount of a header that is being
+// overwritten, which corrupted the heap (caught by frame_ring_tests).
+// The queue cannot grow: a frame that nobody consumed is released and counted
+// as dropped the next time the producer publishes (latest-only, by design).
+// The legacy deque<cv::Mat>+mutex path is kept untouched and is used when
+// AIMBOT_LATEST_FRAME_RING is OFF.
 class LatestFrameRing
 {
 public:
     static constexpr std::size_t kSlots = 3;
 
-    void push(const cv::Mat& frame)
+    void publish(const cv::Mat& frame)
     {
         if (frame.empty())
             return;
-        const std::uint64_t begin = seq_.fetch_add(1, std::memory_order_acquire) + 1;
-        slots_[begin % kSlots] = frame.clone();
-        seq_.store(begin + 1, std::memory_order_release);
+        for (std::size_t attempt = 0; attempt < kSlots; ++attempt)
+        {
+            const std::size_t index = (writeCursor_ + attempt) % kSlots;
+            int expected = static_cast<int>(SlotState::Free);
+            if (!states_[index].compare_exchange_strong(
+                    expected, static_cast<int>(SlotState::Writing),
+                    std::memory_order_acq_rel, std::memory_order_relaxed))
+            {
+                continue;
+            }
+            slots_[index] = frame;   // exclusive: no reader can own this slot
+            width_.store(frame.cols, std::memory_order_relaxed);
+            height_.store(frame.rows, std::memory_order_relaxed);
+            states_[index].store(static_cast<int>(SlotState::Ready), std::memory_order_release);
+
+            const int previousReady = readyIndex_.exchange(static_cast<int>(index), std::memory_order_acq_rel);
+            if (previousReady >= 0 && previousReady != static_cast<int>(index))
+            {
+                // The previous frame was still unread: latest-only drops it.
+                int expectedReady = static_cast<int>(SlotState::Ready);
+                if (states_[previousReady].compare_exchange_strong(
+                        expectedReady, static_cast<int>(SlotState::Free),
+                        std::memory_order_acq_rel, std::memory_order_relaxed))
+                {
+                    dropped_.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            writeCursor_ = (index + 1) % kSlots;
+            published_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        // All three slots were busy. With a single reader this cannot happen:
+        // at most one slot is Reading, one Ready and one Writing at a time.
     }
 
-    // Copy the newest stable frame. Returns false when empty/torn.
-    // Writer publishes even seq S after writing slot (S-1)%kSlots.
+    // Copy the newest stable header. No pixels are copied.
     bool latest(cv::Mat& out) const
     {
-        for (int attempt = 0; attempt < 4; ++attempt)
+        const int index = readyIndex_.load(std::memory_order_acquire);
+        if (index < 0)
+            return false;
+        int expected = static_cast<int>(SlotState::Ready);
+        if (!states_[index].compare_exchange_strong(
+                expected, static_cast<int>(SlotState::Reading),
+                std::memory_order_acq_rel, std::memory_order_relaxed))
         {
-            const std::uint64_t before = seq_.load(std::memory_order_acquire);
-            if ((before & 1u) != 0u || before == 0u)
-                continue;
-            const cv::Mat snapshot = slots_[(before - 1u) % kSlots];
-            const std::uint64_t after = seq_.load(std::memory_order_acquire);
-            if (before != after || snapshot.empty())
-                continue;
-            out = snapshot.clone();
-            return true;
+            return false;
         }
-        return false;
+        out = slots_[index];
+        states_[index].store(static_cast<int>(SlotState::Free), std::memory_order_release);
+        return !out.empty();
     }
 
-    bool empty() const { return seq_.load(std::memory_order_acquire) == 0u; }
+    bool empty() const { return readyIndex_.load(std::memory_order_acquire) < 0; }
 
+    // Structural: a latest-only ring is never deeper than one frame.
     std::size_t depth() const { return empty() ? 0u : 1u; }
+
+    cv::Size size() const
+    {
+        if (empty())
+            return {};
+        return cv::Size(width_.load(std::memory_order_relaxed), height_.load(std::memory_order_relaxed));
+    }
+
+    std::uint64_t published() const { return published_.load(std::memory_order_relaxed); }
+    std::uint64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
 
     void clear()
     {
-        for (auto& slot : slots_)
-            slot.release();
-        seq_.store(0u, std::memory_order_release);
+        readyIndex_.store(-1, std::memory_order_release);
+        for (std::size_t i = 0; i < kSlots; ++i)
+        {
+            int state = states_[i].load(std::memory_order_acquire);
+            if (state == static_cast<int>(SlotState::Free))
+                continue;
+            if (states_[i].compare_exchange_strong(state, static_cast<int>(SlotState::Writing),
+                    std::memory_order_acq_rel, std::memory_order_relaxed))
+            {
+                slots_[i].release();
+                states_[i].store(static_cast<int>(SlotState::Free), std::memory_order_release);
+            }
+        }
     }
 
 private:
-    std::array<cv::Mat, kSlots> slots_;
-    std::atomic<std::uint64_t> seq_{0};
+    enum class SlotState : int { Free = 0, Writing = 1, Ready = 2, Reading = 3 };
+
+    mutable std::array<cv::Mat, kSlots> slots_;
+    mutable std::array<std::atomic<int>, kSlots> states_{ {0, 0, 0} };
+    mutable std::atomic<int> readyIndex_{-1};
+    mutable std::atomic<int> width_{0};
+    mutable std::atomic<int> height_{0};
+    std::size_t writeCursor_{0};
+    std::atomic<std::uint64_t> published_{0};
+    std::atomic<std::uint64_t> dropped_{0};
 };
 
 inline LatestFrameRing& captureLatestRing()
@@ -101,9 +165,17 @@ inline LatestFrameRing& captureLatestRing()
     return ring;
 }
 
-inline void PublishLatestFrame(const cv::Mat& frame) { captureLatestRing().push(frame); }
-
+inline void PublishLatestFrame(const cv::Mat& frame) { captureLatestRing().publish(frame); }
 inline bool TryGetLatestFrame(cv::Mat& out) { return captureLatestRing().latest(out); }
+
+// Structural instrumentation for the frame-ring campaign: these count what the
+// capture publish path actually does per frame, so the A/B is a fact and not a
+// timing opinion.
+extern std::atomic<uint64_t> capturePublishLocks;
+extern std::atomic<uint64_t> capturePublishClones;
+extern std::atomic<uint64_t> capturePublishCloneBytes;
+extern std::atomic<uint64_t> captureLegacyQueueDepthMax;
+extern std::atomic<int64_t> captureFrameAgeMicros;
 
 // P0: skip inference when DDA reports no new present (AccumulatedFrames==0
 // without a present: mouse-only or metadata-only event, possibly coalesced
